@@ -1,0 +1,331 @@
+#!/usr/bin/env node
+
+import { Command } from 'commander';
+import { readdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { getProfileDir, loadSnapshot, loadActions, listProfiles, listActionFiles } from '../src/store.js';
+
+const program = new Command();
+
+program
+  .name('sessionsnap')
+  .description('Capture and reuse authenticated browser sessions')
+  .version('1.0.0');
+
+program
+  .command('capture <url>')
+  .description('Launch a browser, login manually, and capture the session')
+  .option('--runner <runner>', 'Browser runner: puppeteer or playwright', 'puppeteer')
+  .requiredOption('--profile <name>', 'Profile name to save the session under')
+  .option('--out <file>', 'Custom output path for the snapshot JSON')
+  .option('--wait <minutes>', 'Max minutes to wait for login', parseFloat)
+  .option('--record', 'Record user actions (clicks, inputs, navigations)')
+  .action(async (url, opts) => {
+    validateRunner(opts.runner);
+    try {
+      if (opts.runner === 'puppeteer') {
+        const { capture } = await import('../src/puppeteer/capture.js');
+        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, record: opts.record });
+      } else {
+        const { capture } = await import('../src/playwright/capture.js');
+        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, record: opts.record });
+      }
+    } catch (err) {
+      console.error(`[sessionsnap] Error: ${err.message}`);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('open <url>')
+  .description('Open a URL using a previously captured session profile')
+  .option('--runner <runner>', 'Browser runner: puppeteer or playwright', 'puppeteer')
+  .requiredOption('--profile <name>', 'Profile name to load')
+  .option('--record', 'Record user actions (clicks, inputs, navigations)')
+  .action(async (url, opts) => {
+    validateRunner(opts.runner);
+    try {
+      if (opts.runner === 'puppeteer') {
+        const { open } = await import('../src/puppeteer/open.js');
+        await open(url, { profile: opts.profile, record: opts.record });
+      } else {
+        const { open } = await import('../src/playwright/open.js');
+        await open(url, { profile: opts.profile, record: opts.record });
+      }
+    } catch (err) {
+      console.error(`[sessionsnap] Error: ${err.message}`);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('list')
+  .description('List all saved profiles')
+  .option('--json', 'Output as JSON')
+  .action(async (opts) => {
+    const profiles = await listProfiles();
+    if (profiles.length === 0) {
+      console.log('[sessionsnap] No profiles found.');
+      return;
+    }
+
+    if (opts.json) {
+      const result = [];
+      for (const name of profiles) {
+        const entry = { name };
+        try {
+          const snap = await loadSnapshot(name);
+          entry.runner = snap.meta.runner;
+          entry.capturedAt = snap.meta.capturedAt;
+          entry.updatedAt = snap.meta.updatedAt || null;
+          entry.startUrl = snap.meta.startUrl;
+          entry.finalUrl = snap.meta.finalUrl;
+          entry.cookies = snap.cookies.length;
+        } catch { entry.snapshot = null; }
+        try {
+          const dir = getProfileDir(name);
+          const files = await readdir(dir);
+          entry.screenshots = files.filter((f) => f.endsWith('.png')).length;
+          const actionFiles = files.filter((f) => f.startsWith('actions-') && f.endsWith('.json'));
+          entry.recordings = actionFiles.length;
+        } catch { entry.screenshots = 0; entry.recordings = 0; }
+        result.push(entry);
+      }
+      console.log(JSON.stringify(result, null, 2));
+      return;
+    }
+
+    // ANSI color helpers
+    const c = {
+      bold:    (s) => `\x1b[1m${s}\x1b[0m`,
+      green:   (s) => `\x1b[32m${s}\x1b[0m`,
+      cyan:    (s) => `\x1b[36m${s}\x1b[0m`,
+      yellow:  (s) => `\x1b[33m${s}\x1b[0m`,
+      magenta: (s) => `\x1b[35m${s}\x1b[0m`,
+      dim:     (s) => `\x1b[2m${s}\x1b[0m`,
+      red:     (s) => `\x1b[31m${s}\x1b[0m`,
+    };
+
+    console.log(`\n${c.bold(`[sessionsnap] ${profiles.length} profile(s) found:`)}\n`);
+    for (const name of profiles) {
+      let line = `  ${c.bold(c.green(name))}`;
+      try {
+        const snap = await loadSnapshot(name);
+        const runner = snap.meta.runner;
+        const date = snap.meta.updatedAt || snap.meta.capturedAt;
+        const relDate = timeSince(date);
+        const url = snap.meta.finalUrl || snap.meta.startUrl;
+        line += `  ${c.cyan(`[${runner}]`)}  ${c.dim(url)}  ${c.yellow(`(${relDate})`)}`;
+      } catch {
+        line += `  ${c.red('(no snapshot)')}`;
+      }
+      try {
+        const dir = getProfileDir(name);
+        const files = await readdir(dir);
+        const screenshots = files.filter((f) => f.endsWith('.png')).length;
+        const recordings = files.filter((f) => f.startsWith('actions-') && f.endsWith('.json')).length;
+        const extras = [];
+        if (screenshots > 0) extras.push(`📸 ${screenshots}`);
+        if (recordings > 0) extras.push(`🔴 ${recordings}`);
+        if (extras.length > 0) line += `  ${c.magenta(extras.join('  '))}`;
+      } catch { /* no dir */ }
+      console.log(line);
+    }
+    console.log();
+  });
+
+function timeSince(dateStr) {
+  const seconds = Math.floor((Date.now() - new Date(dateStr).getTime()) / 1000);
+  if (seconds < 60) return 'just now';
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 30) return `${days}d ago`;
+  const months = Math.floor(days / 30);
+  return `${months}mo ago`;
+}
+
+program
+  .command('recordings')
+  .description('List recorded action files for a profile')
+  .requiredOption('--profile <name>', 'Profile name')
+  .option('--json', 'Output as JSON')
+  .action(async (opts) => {
+    const c = {
+      bold:    (s) => `\x1b[1m${s}\x1b[0m`,
+      green:   (s) => `\x1b[32m${s}\x1b[0m`,
+      cyan:    (s) => `\x1b[36m${s}\x1b[0m`,
+      yellow:  (s) => `\x1b[33m${s}\x1b[0m`,
+      magenta: (s) => `\x1b[35m${s}\x1b[0m`,
+      dim:     (s) => `\x1b[2m${s}\x1b[0m`,
+      red:     (s) => `\x1b[31m${s}\x1b[0m`,
+    };
+
+    const files = await listActionFiles(opts.profile);
+    if (files.length === 0) {
+      console.log(`[sessionsnap] No recordings found for profile "${opts.profile}".`);
+      return;
+    }
+
+    const dir = getProfileDir(opts.profile);
+    const entries = [];
+
+    for (const file of files) {
+      const raw = await readFile(join(dir, file), 'utf-8');
+      const actions = JSON.parse(raw);
+      const count = Array.isArray(actions) ? actions.length : 0;
+
+      // Extract label and timestamp from filename: actions-<label>-<timestamp>.json
+      const match = file.match(/^actions-(.+?)-(\d{4}-\d{2}-\d{2}T.+)\.json$/);
+      const label = match ? match[1] : '?';
+      const tsRaw = match ? match[2].replace(/-/g, (m, offset) => {
+        // Restore ISO date: first 10 chars use '-', rest use ':' and '.'
+        return offset < 10 ? '-' : offset === 19 ? '.' : ':';
+      }) : '';
+
+      let dateStr = '';
+      let relDate = '';
+      if (count > 0 && actions[0].timestamp) {
+        dateStr = new Date(actions[0].timestamp).toISOString();
+        relDate = timeSince(dateStr);
+      } else if (tsRaw) {
+        try {
+          dateStr = new Date(tsRaw).toISOString();
+          relDate = timeSince(dateStr);
+        } catch { /* invalid date */ }
+      }
+
+      // Summarize action types
+      const types = {};
+      if (Array.isArray(actions)) {
+        for (const a of actions) {
+          types[a.type] = (types[a.type] || 0) + 1;
+        }
+      }
+
+      entries.push({ file, label, count, date: dateStr, relDate, types });
+    }
+
+    if (opts.json) {
+      console.log(JSON.stringify(entries, null, 2));
+      return;
+    }
+
+    console.log(`\n${c.bold(`[sessionsnap] ${entries.length} recording(s) for profile "${opts.profile}":`)}\n`);
+    for (let i = 0; i < entries.length; i++) {
+      const e = entries[i];
+      const num = c.dim(`${i + 1}.`);
+      const name = c.bold(c.green(e.file));
+      const countStr = e.count > 0 ? c.cyan(`${e.count} actions`) : c.red('empty');
+      const labelStr = c.magenta(`[${e.label}]`);
+      const dateInfo = e.relDate ? c.yellow(`(${e.relDate})`) : '';
+
+      console.log(`  ${num} ${name}`);
+      console.log(`     ${labelStr}  ${countStr}  ${dateInfo}`);
+
+      if (e.count > 0) {
+        const typeSummary = Object.entries(e.types)
+          .map(([t, n]) => `${t}:${n}`)
+          .join('  ');
+        console.log(`     ${c.dim(typeSummary)}`);
+      }
+      console.log();
+    }
+  });
+
+program
+  .command('status')
+  .description('Show profile details: path, session info, and screenshots')
+  .requiredOption('--profile <name>', 'Profile name')
+  .action(async (opts) => {
+    const dir = getProfileDir(opts.profile);
+    console.log(`Profile:      ${opts.profile}`);
+    console.log(`Directory:    ${dir}`);
+
+    try {
+      const snap = await loadSnapshot(opts.profile);
+      console.log(`Runner:       ${snap.meta.runner}`);
+      console.log(`Captured at:  ${snap.meta.capturedAt}`);
+      if (snap.meta.updatedAt) {
+        console.log(`Updated at:   ${snap.meta.updatedAt}`);
+      }
+      console.log(`Start URL:    ${snap.meta.startUrl}`);
+      console.log(`Final URL:    ${snap.meta.finalUrl}`);
+      console.log(`Cookies:      ${snap.cookies.length}`);
+      console.log(`Origins:      ${snap.origins.length}`);
+    } catch {
+      console.log(`Snapshot:     (not yet captured)`);
+    }
+
+    try {
+      const files = await readdir(dir);
+      const screenshots = files.filter((f) => f.endsWith('.png')).sort();
+      if (screenshots.length > 0) {
+        console.log(`Screenshots:`);
+        for (const s of screenshots) {
+          console.log(`  - ${s}`);
+        }
+      } else {
+        console.log(`Screenshots:  (none)`);
+      }
+
+      const recordings = files.filter((f) => f.startsWith('actions-') && f.endsWith('.json')).sort();
+      if (recordings.length > 0) {
+        console.log(`Recordings:`);
+        for (const r of recordings) {
+          console.log(`  - ${r}`);
+        }
+      } else {
+        console.log(`Recordings:   (none)`);
+      }
+    } catch {
+      console.log(`Screenshots:  (directory not found)`);
+      console.log(`Recordings:   (directory not found)`);
+    }
+  });
+
+program
+  .command('replay')
+  .description('Replay previously recorded actions on a saved session')
+  .option('--runner <runner>', 'Browser runner: puppeteer or playwright', 'puppeteer')
+  .requiredOption('--profile <name>', 'Profile name to load')
+  .option('--file <name>', 'Specific actions JSON file to replay (defaults to latest)')
+  .option('--speed <multiplier>', 'Playback speed multiplier (default: 1)', parseFloat, 1)
+  .option('--headless', 'Run in headless mode')
+  .option('--bail', 'Stop replay immediately on first failure (fail fast)')
+  .action(async (opts) => {
+    validateRunner(opts.runner);
+    try {
+      const actions = await loadActions(opts.profile, opts.file);
+      console.log(`[sessionsnap] Loaded ${actions.length} actions.`);
+
+      const replayOpts = {
+        profile: opts.profile,
+        speed: opts.speed,
+        headed: !opts.headless,
+        bail: opts.bail || false,
+      };
+
+      if (opts.runner === 'puppeteer') {
+        const { replay } = await import('../src/puppeteer/replay.js');
+        await replay(actions, replayOpts);
+      } else {
+        const { replay } = await import('../src/playwright/replay.js');
+        await replay(actions, replayOpts);
+      }
+    } catch (err) {
+      console.error(`[sessionsnap] Error: ${err.message}`);
+      process.exit(1);
+    }
+  });
+
+function validateRunner(runner) {
+  if (!['puppeteer', 'playwright'].includes(runner)) {
+    console.error(`[sessionsnap] Invalid runner: "${runner}". Use puppeteer or playwright.`);
+    process.exit(1);
+  }
+}
+
+program.parse();

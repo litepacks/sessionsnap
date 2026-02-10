@@ -172,13 +172,23 @@ Screenshots are automatically saved to the profile directory on every `capture` 
 
 ## Action Recording
 
-Use `--record` on `capture` or `open` to inject a lightweight recorder into the page. It captures:
+Use `--record` on `capture` or `open` to inject a lightweight recorder into the page. It captures 11 action types:
 
-- **click** — selector, tag, text, coordinates
-- **input** — selector, value (passwords are masked)
-- **select** — selector, selected value & text
-- **submit** — form selector, action, method
-- **navigation** — URL changes (SPA & traditional)
+| Action | What it records | Replay |
+|--------|----------------|--------|
+| **click** | selector, tag, text, coordinates | CSS selector → text → coordinates fallback |
+| **dblclick** | selector, tag, text, coordinates | Same 3-tier fallback as click |
+| **hover** | selector, tag, text | `page.hover(selector)` with text fallback |
+| **input** | selector, value (passwords masked) | Clear + type / fill |
+| **select** | selector, selected value & text | `page.select` / `selectOption` |
+| **checkbox** | selector, checked state, type (checkbox/radio) | Smart toggle (checks current state) |
+| **keydown** | key, combo (Ctrl/Meta/Alt+key), selector | `page.keyboard.press` with modifiers |
+| **submit** | form selector, action, method | `form.requestSubmit()` / Enter fallback |
+| **scroll** | scrollX, scrollY, scrollHeight, viewportHeight | `window.scrollTo(x, y)` |
+| **file** | selector, file names, file count | Log only (cannot replay file selection) |
+| **navigation** | from/to URLs (SPA & traditional) | `page.goto(url)` |
+
+Noise reduction: hover is debounced (200ms, interactive elements only), scroll is debounced (400ms), keydown only captures special keys (Enter/Escape/Tab/arrows/F-keys) and modifier combos (Ctrl+key, Meta+key).
 
 Recorded actions are saved as timestamped JSON files in the profile directory:
 
@@ -230,7 +240,7 @@ sessionsnap replay --profile acme --bail
 The replayer:
 1. Launches a browser with the saved session profile
 2. Navigates to the starting URL from the recording
-3. Executes each action in order (click, type, select, submit, navigate)
+3. Executes each action in order (click, dblclick, hover, type, select, checkbox, keydown, submit, scroll, navigate)
 4. Uses real timing from the recording (clamped to 50ms–5s per action)
 5. Takes a screenshot after replay completes
 6. Password fields are skipped during replay for security
@@ -257,19 +267,20 @@ If all three strategies fail, the action is logged as `FAILED` and skipped.
 [sessionsnap] Replay complete.
 ```
 
-Each action entry includes:
+Each action entry includes a `type`, `timestamp`, `url`, and type-specific fields:
 
 ```json
-{
-  "type": "click",
-  "selector": "#login-button",
-  "tag": "button",
-  "text": "Sign In",
-  "x": 720,
-  "y": 450,
-  "timestamp": 1707480000000,
-  "url": "https://app.acmecorp.io/login"
-}
+[
+  { "type": "click", "selector": "#login-button", "tag": "button", "text": "Sign In", "x": 720, "y": 450 },
+  { "type": "dblclick", "selector": ".cell", "tag": "td", "text": "Edit me", "x": 300, "y": 200 },
+  { "type": "hover", "selector": "nav > .dropdown", "tag": "button", "text": "Menu" },
+  { "type": "input", "selector": "input[name=\"email\"]", "tag": "input", "inputType": "email", "value": "user@example.com" },
+  { "type": "checkbox", "selector": "input[name=\"remember\"]", "inputType": "checkbox", "checked": true },
+  { "type": "keydown", "key": "Escape", "combo": "Escape", "selector": ".modal", "tag": "div" },
+  { "type": "scroll", "scrollX": 0, "scrollY": 800, "scrollHeight": 3200, "viewportHeight": 900 },
+  { "type": "file", "selector": "input[type=\"file\"]", "fileNames": ["photo.jpg"], "fileCount": 1 },
+  { "type": "navigation", "from": "/login", "to": "/dashboard" }
+]
 ```
 
 ## Project Structure

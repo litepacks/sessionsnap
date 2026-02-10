@@ -295,6 +295,7 @@ program
   .option('--speed <multiplier>', 'Playback speed multiplier (default: 1)', parseFloat, 1)
   .option('--headless', 'Run in headless mode')
   .option('--bail', 'Stop replay immediately on first failure (fail fast)')
+  .option('--visual', 'Show a visual mouse cursor during replay')
   .action(async (opts) => {
     validateRunner(opts.runner);
     try {
@@ -306,6 +307,7 @@ program
         speed: opts.speed,
         headed: !opts.headless,
         bail: opts.bail || false,
+        visual: opts.visual || false,
       };
 
       if (opts.runner === 'puppeteer') {

@@ -1,7 +1,7 @@
 import { ensureProfileDir, loadSnapshot, saveScreenshot, DEFAULT_VIEWPORT } from '../store.js';
 import { replayActions } from '../core/replayer.js';
 
-export async function replay(actionsData, { profile, speed, headed, bail }) {
+export async function replay(actionsData, { profile, speed, headed, bail, visual }) {
   const { chromium } = await import('playwright');
   const userDataDir = await ensureProfileDir(profile);
 
@@ -28,7 +28,7 @@ export async function replay(actionsData, { profile, speed, headed, bail }) {
   }
 
   // Replay all actions
-  const result = await replayActions(page, actionsData, { runner: 'playwright', speed, bail });
+  const result = await replayActions(page, actionsData, { runner: 'playwright', speed, bail, visual });
 
   // Screenshot after replay
   await page.waitForLoadState('networkidle', { timeout: 10000 }).catch(() => {});

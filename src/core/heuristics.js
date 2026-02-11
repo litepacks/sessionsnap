@@ -18,10 +18,22 @@ export async function getCookieCount(page, runner) {
   return cookies.length;
 }
 
-export async function waitForLoginComplete(page, { runner, waitMinutes } = {}) {
+export async function waitForLoginComplete(page, { runner, waitMinutes, targetPattern } = {}) {
   const timeout = (waitMinutes ?? DEFAULT_TIMEOUT_MIN) * 60 * 1000;
   const start = Date.now();
   const initialCookieCount = await getCookieCount(page, runner);
+  
+  // Compile target pattern if provided
+  let targetRegex = null;
+  if (targetPattern) {
+    try {
+      targetRegex = new RegExp(targetPattern);
+      console.log(`[sessionsnap] Waiting for URL matching pattern: ${targetPattern}`);
+    } catch (err) {
+      console.error(`[sessionsnap] Invalid regex pattern: ${targetPattern}. Error: ${err.message}`);
+      throw new Error(`Invalid target pattern: ${targetPattern}`);
+    }
+  }
 
   return new Promise((resolve) => {
     const timer = setInterval(async () => {
@@ -36,6 +48,20 @@ export async function waitForLoginComplete(page, { runner, waitMinutes } = {}) {
       }
 
       const currentUrl = page.url();
+      
+      // If target pattern is provided, check if URL matches
+      if (targetRegex) {
+        if (targetRegex.test(currentUrl)) {
+          clearInterval(timer);
+          console.log(`[sessionsnap] Target URL pattern matched: ${currentUrl}`);
+          resolve(true);
+          return;
+        }
+        // Continue waiting if pattern doesn't match yet
+        return;
+      }
+
+      // Default behavior: check URL and cookie heuristics
       const urlClear = !isLoginUrl(currentUrl);
 
       let cookieIncreased = false;

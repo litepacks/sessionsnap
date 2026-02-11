@@ -2,14 +2,17 @@ import { ensureProfileDir, saveSnapshot, saveScreenshot, DEFAULT_VIEWPORT } from
 import { waitForLoginComplete } from '../core/heuristics.js';
 import { createSnapshot, normalizePuppeteerCookies } from '../core/snapshot.js';
 import { setupRecorder } from '../core/recorder.js';
+import { getChromeExecutable } from './browser.js';
 
-export async function capture(url, { profile, out, waitMinutes, record }) {
-  const puppeteer = await import('puppeteer');
+export async function capture(url, { profile, out, waitMinutes, targetPattern, record }) {
+  const puppeteer = await import('puppeteer-core');
   const userDataDir = await ensureProfileDir(profile);
+  const executablePath = getChromeExecutable();
 
   console.log('[sessionsnap] Launching browser (Puppeteer)...');
   const browser = await puppeteer.default.launch({
     headless: false,
+    executablePath,
     userDataDir,
     defaultViewport: DEFAULT_VIEWPORT,
     args: [`--window-size=${DEFAULT_VIEWPORT.width},${DEFAULT_VIEWPORT.height}`],
@@ -25,12 +28,16 @@ export async function capture(url, { profile, out, waitMinutes, record }) {
   console.log(`[sessionsnap] Navigating to: ${url}`);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
 
-  console.log('[sessionsnap] Please log in manually. Login completion will be detected automatically.');
+  if (targetPattern) {
+    console.log(`[sessionsnap] Please log in manually. Waiting for URL matching pattern: ${targetPattern}`);
+  } else {
+    console.log('[sessionsnap] Please log in manually. Login completion will be detected automatically.');
+  }
   if (record) {
     console.log('[sessionsnap] Recording actions... (press Ctrl+C to stop early)');
   }
 
-  const detected = await waitForLoginComplete(page, { runner: 'puppeteer', waitMinutes });
+  const detected = await waitForLoginComplete(page, { runner: 'puppeteer', waitMinutes, targetPattern });
 
   if (detected) {
     console.log('[sessionsnap] Login detected! Capturing session...');

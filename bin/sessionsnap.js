@@ -19,16 +19,17 @@ program
   .requiredOption('--profile <name>', 'Profile name to save the session under')
   .option('--out <file>', 'Custom output path for the snapshot JSON')
   .option('--wait <minutes>', 'Max minutes to wait for login', parseFloat)
+  .option('--target <pattern>', 'Regex pattern to wait for in URL (e.g., "/dashboard" or "^https://.*/app")')
   .option('--record', 'Record user actions (clicks, inputs, navigations)')
   .action(async (url, opts) => {
     validateRunner(opts.runner);
     try {
       if (opts.runner === 'puppeteer') {
         const { capture } = await import('../src/puppeteer/capture.js');
-        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, record: opts.record });
+        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, targetPattern: opts.target, record: opts.record });
       } else {
         const { capture } = await import('../src/playwright/capture.js');
-        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, record: opts.record });
+        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, targetPattern: opts.target, record: opts.record });
       }
     } catch (err) {
       console.error(`[sessionsnap] Error: ${err.message}`);

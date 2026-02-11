@@ -1,10 +1,12 @@
 import { ensureProfileDir, loadSnapshot, saveSnapshot, saveScreenshot, DEFAULT_VIEWPORT } from '../store.js';
 import { normalizePuppeteerCookies, updateSnapshot } from '../core/snapshot.js';
 import { setupRecorder } from '../core/recorder.js';
+import { getChromeExecutable } from './browser.js';
 
 export async function open(url, { profile, record }) {
-  const puppeteer = await import('puppeteer');
+  const puppeteer = await import('puppeteer-core');
   const userDataDir = await ensureProfileDir(profile);
+  const executablePath = getChromeExecutable();
 
   // Verify snapshot exists
   await loadSnapshot(profile);
@@ -12,6 +14,7 @@ export async function open(url, { profile, record }) {
   console.log('[sessionsnap] Launching browser (Puppeteer)...');
   const browser = await puppeteer.default.launch({
     headless: false,
+    executablePath,
     userDataDir,
     defaultViewport: DEFAULT_VIEWPORT,
     args: [`--window-size=${DEFAULT_VIEWPORT.width},${DEFAULT_VIEWPORT.height}`],

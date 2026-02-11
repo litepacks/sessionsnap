@@ -1,0 +1,108 @@
+import { execSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+
+/**
+ * Find Chrome/Chromium executable path on the system.
+ * Returns the path or null if not found.
+ */
+export function findChromeExecutable() {
+  const platform = process.platform;
+  
+  // Common Chrome/Chromium paths
+  const possiblePaths = [];
+  
+  if (platform === 'darwin') {
+    // macOS
+    possiblePaths.push(
+      '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+      '/Applications/Chromium.app/Contents/MacOS/Chromium',
+      '/Applications/Google Chrome Canary.app/Contents/MacOS/Google Chrome Canary',
+      process.env.CHROME_PATH
+    );
+  } else if (platform === 'linux') {
+    // Linux
+    possiblePaths.push(
+      '/usr/bin/google-chrome',
+      '/usr/bin/google-chrome-stable',
+      '/usr/bin/chromium',
+      '/usr/bin/chromium-browser',
+      '/snap/bin/chromium',
+      process.env.CHROME_PATH
+    );
+  } else if (platform === 'win32') {
+    // Windows
+    const programFiles = [
+      process.env.PROGRAMFILES,
+      process.env['PROGRAMFILES(X86)'],
+      process.env.LOCALAPPDATA,
+    ].filter(Boolean);
+    
+    for (const pf of programFiles) {
+      possiblePaths.push(
+        `${pf}\\Google\\Chrome\\Application\\chrome.exe`,
+        `${pf}\\Chromium\\Application\\chrome.exe`
+      );
+    }
+    
+    // Also check common user install location
+    if (process.env.LOCALAPPDATA) {
+      possiblePaths.push(
+        `${process.env.LOCALAPPDATA}\\Google\\Chrome\\Application\\chrome.exe`,
+        `${process.env.LOCALAPPDATA}\\Chromium\\Application\\chrome.exe`
+      );
+    }
+    
+    possiblePaths.push(process.env.CHROME_PATH);
+  }
+  
+  // Filter out undefined/null values and check if file exists
+  for (const path of possiblePaths) {
+    if (path && existsSync(path)) {
+      return path;
+    }
+  }
+  
+  // Try to find via command line (works on macOS and Linux)
+  if (platform === 'darwin' || platform === 'linux') {
+    try {
+      const commands = platform === 'darwin' 
+        ? ['mdfind "kMDItemCFBundleIdentifier == \'com.google.Chrome\'" | head -1']
+        : ['which google-chrome', 'which chromium', 'which chromium-browser'];
+      
+      for (const cmd of commands) {
+        try {
+          const result = execSync(cmd, { encoding: 'utf8', stdio: 'pipe' }).trim();
+          if (result && existsSync(result)) {
+            // On macOS, mdfind returns the .app path, need to append the executable
+            if (platform === 'darwin' && result.endsWith('.app')) {
+              return `${result}/Contents/MacOS/Google Chrome`;
+            }
+            return result;
+          }
+        } catch {
+          // Command failed, try next
+        }
+      }
+    } catch {
+      // Fallback failed
+    }
+  }
+  
+  return null;
+}
+
+/**
+ * Get Chrome executable path, throwing an error if not found.
+ */
+export function getChromeExecutable() {
+  const path = findChromeExecutable();
+  if (!path) {
+    throw new Error(
+      'Chrome/Chromium not found. Please install Chrome or set CHROME_PATH environment variable.\n' +
+      '  macOS: brew install --cask google-chrome\n' +
+      '  Linux: sudo apt-get install google-chrome-stable\n' +
+      '  Or set CHROME_PATH=/path/to/chrome'
+    );
+  }
+  return path;
+}

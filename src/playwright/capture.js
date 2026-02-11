@@ -3,7 +3,7 @@ import { waitForLoginComplete } from '../core/heuristics.js';
 import { createSnapshot, normalizePlaywrightState } from '../core/snapshot.js';
 import { setupRecorder } from '../core/recorder.js';
 
-export async function capture(url, { profile, out, waitMinutes, record }) {
+export async function capture(url, { profile, out, waitMinutes, targetPattern, record }) {
   const { chromium } = await import('playwright');
   const userDataDir = await ensureProfileDir(profile);
 
@@ -24,12 +24,16 @@ export async function capture(url, { profile, out, waitMinutes, record }) {
   console.log(`[sessionsnap] Navigating to: ${url}`);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
 
-  console.log('[sessionsnap] Please log in manually. Login completion will be detected automatically.');
+  if (targetPattern) {
+    console.log(`[sessionsnap] Please log in manually. Waiting for URL matching pattern: ${targetPattern}`);
+  } else {
+    console.log('[sessionsnap] Please log in manually. Login completion will be detected automatically.');
+  }
   if (record) {
     console.log('[sessionsnap] Recording actions... (press Ctrl+C to stop early)');
   }
 
-  const detected = await waitForLoginComplete(page, { runner: 'playwright', waitMinutes });
+  const detected = await waitForLoginComplete(page, { runner: 'playwright', waitMinutes, targetPattern });
 
   if (detected) {
     console.log('[sessionsnap] Login detected! Capturing session...');

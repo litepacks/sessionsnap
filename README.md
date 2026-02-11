@@ -1,7 +1,5 @@
 # sessionsnap
 
-> **KISS — Keep It Simple, Stupid.**
->
 > Authenticated browser sessions shouldn't require complex auth flows, token management, cookie injection hacks, or custom login scripts per site. Just open a browser, log in like a human, and let the tool save & reuse that session. That's it.
 
 Capture and reuse authenticated browser sessions using **manual login**. Supports both Puppeteer and Playwright.

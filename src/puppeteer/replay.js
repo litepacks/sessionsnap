@@ -1,9 +1,11 @@
 import { ensureProfileDir, loadSnapshot, saveScreenshot, DEFAULT_VIEWPORT } from '../store.js';
 import { replayActions } from '../core/replayer.js';
+import { getChromeExecutable } from './browser.js';
 
 export async function replay(actionsData, { profile, speed, headed, bail, visual }) {
-  const puppeteer = await import('puppeteer');
+  const puppeteer = await import('puppeteer-core');
   const userDataDir = await ensureProfileDir(profile);
+  const executablePath = getChromeExecutable();
 
   // Verify snapshot exists
   await loadSnapshot(profile);
@@ -13,6 +15,7 @@ export async function replay(actionsData, { profile, speed, headed, bail, visual
   console.log('[sessionsnap] Launching browser for replay (Puppeteer)...');
   const browser = await puppeteer.default.launch({
     headless,
+    executablePath,
     userDataDir,
     defaultViewport: DEFAULT_VIEWPORT,
     args: [`--window-size=${DEFAULT_VIEWPORT.width},${DEFAULT_VIEWPORT.height}`],

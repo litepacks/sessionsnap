@@ -355,6 +355,73 @@ program
   });
 
 program
+  .command('doctor')
+  .description('Check if a saved session is still valid (login not expired)')
+  .option('--runner <runner>', 'Browser runner: puppeteer or playwright', 'puppeteer')
+  .requiredOption('--profile <name>', 'Profile name to check')
+  .option('--url <url>', 'Custom URL to check (defaults to profile finalUrl)')
+  .option('--json', 'Output as JSON')
+  .action(async (opts) => {
+    validateRunner(opts.runner);
+    try {
+      let result;
+      if (opts.runner === 'puppeteer') {
+        const { doctor } = await import('../src/puppeteer/doctor.js');
+        result = await doctor({ profile: opts.profile, url: opts.url });
+      } else {
+        const { doctor } = await import('../src/playwright/doctor.js');
+        result = await doctor({ profile: opts.profile, url: opts.url });
+      }
+
+      if (opts.json) {
+        console.log(JSON.stringify(result, null, 2));
+      } else {
+        // ANSI color helpers
+        const c = {
+          bold:   (s) => `\x1b[1m${s}\x1b[0m`,
+          green:  (s) => `\x1b[32m${s}\x1b[0m`,
+          yellow: (s) => `\x1b[33m${s}\x1b[0m`,
+          red:    (s) => `\x1b[31m${s}\x1b[0m`,
+          dim:    (s) => `\x1b[2m${s}\x1b[0m`,
+          cyan:   (s) => `\x1b[36m${s}\x1b[0m`,
+        };
+
+        const statusIcon = (s) => {
+          if (s === 'pass') return c.green('✓ PASS');
+          if (s === 'fail') return c.red('✗ FAIL');
+          return c.yellow('⚠ WARN');
+        };
+
+        console.log();
+        console.log(c.bold(`[sessionsnap] Doctor — Profile: "${opts.profile}"`));
+        console.log(c.dim(`  URL: ${result.currentUrl || '(unknown)'}`));
+        console.log();
+
+        for (const check of result.checks) {
+          console.log(`  ${statusIcon(check.status)}  ${c.bold(check.name)}`);
+          console.log(`         ${c.dim(check.detail)}`);
+        }
+
+        console.log();
+        if (result.healthy) {
+          console.log(c.bold(c.green('  ✓ Session is healthy — login appears valid.')));
+        } else {
+          console.log(c.bold(c.red('  ✗ Session may be expired — re-capture recommended.')));
+          console.log(c.dim(`    Run: sessionsnap capture <url> --profile ${opts.profile}`));
+        }
+        console.log();
+      }
+
+      if (!result.healthy) {
+        process.exit(1);
+      }
+    } catch (err) {
+      console.error(`[sessionsnap] Error: ${err.message}`);
+      process.exit(1);
+    }
+  });
+
+program
   .command('replay')
   .description('Replay previously recorded actions on a saved session')
   .option('--runner <runner>', 'Browser runner: puppeteer or playwright', 'puppeteer')

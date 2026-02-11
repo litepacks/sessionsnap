@@ -253,6 +253,80 @@ sessionsnap status --profile <name>
 
 Prints profile details: directory path, session metadata, cookie/origin counts, screenshots and recordings.
 
+### `doctor` — Check session health
+
+Check if a saved session is still valid (login not expired):
+
+```bash
+sessionsnap doctor \
+  --profile <name> \
+  [--runner puppeteer|playwright] \
+  [--url <url>] \
+  [--json]
+```
+
+- `--url` overrides the default check URL (profile's `finalUrl`)
+- `--json` outputs structured JSON (useful for CI/CD)
+- Exit code `1` if session is unhealthy
+
+**Health checks performed:**
+
+| Check | What it does |
+|-------|-------------|
+| **HTTP Status** | Verifies the page returns 2xx/3xx (not 401/403) |
+| **Login Redirect** | Detects if the page redirected to a login/auth URL |
+| **Cookie Count** | Compares current cookies against the snapshot |
+| **Cookie Expiry** | Checks if any saved cookies have expired |
+| **Page Content** | Scans the page for login forms (password inputs, auth forms) |
+
+**Example:**
+
+```bash
+sessionsnap doctor --profile acme
+```
+
+```
+[sessionsnap] Doctor — Profile: "acme"
+  URL: https://app.acmecorp.io/dashboard
+
+  ✓ PASS  HTTP Status
+         200
+
+  ✓ PASS  Login Redirect
+         No redirect — stayed on target URL
+
+  ✓ PASS  Cookie Count
+         15 cookies (snapshot had 12)
+
+  ✓ PASS  Cookie Expiry
+         No expired cookies in snapshot
+
+  ✓ PASS  Page Content
+         No login form detected
+
+  ✓ Session is healthy — login appears valid.
+```
+
+If session is expired:
+
+```
+  ✗ FAIL  Login Redirect
+         Redirected to login page: https://app.acmecorp.io/login
+
+  ✗ FAIL  Page Content
+         Login form detected on page — session likely expired
+
+  ✗ Session may be expired — re-capture recommended.
+    Run: sessionsnap capture <url> --profile acme
+```
+
+Use in CI/CD:
+
+```bash
+# Check before running tests — exits with code 1 if expired
+sessionsnap doctor --profile acme --json || sessionsnap capture https://app.acmecorp.io/login --profile acme
+```
+
 ### `clean` — Delete a profile
 
 ```bash
@@ -267,19 +341,22 @@ Deletes a profile and all its data (snapshot, screenshots, recordings). Prompts 
 # 1. Capture — log in and save the session
 sessionsnap capture https://app.acmecorp.io/login --profile acme
 
-# 2. Record — open with saved session, record a user flow
+# 2. Check session health
+sessionsnap doctor --profile acme
+
+# 3. Record — open with saved session, record a user flow
 sessionsnap record https://app.acmecorp.io/dashboard --profile acme --name "checkout-flow"
 
-# 3. Replay — replay the recorded flow
+# 4. Replay — replay the recorded flow
 sessionsnap replay --profile acme --name "checkout-flow"
 
-# 4. Open — browse with saved session (no recording)
+# 5. Open — browse with saved session (no recording)
 sessionsnap open https://app.acmecorp.io/settings --profile acme
 
-# 5. List recordings
+# 6. List recordings
 sessionsnap recordings --profile acme
 
-# 6. Clean up
+# 7. Clean up
 sessionsnap clean --profile acme --force
 ```
 
@@ -323,6 +400,7 @@ graph TB
     CMD_OPEN["open"]
     CMD_RECORD["record"]
     CMD_REPLAY["replay"]
+    CMD_DOCTOR["doctor"]
     CMD_LIST["list"]
     CMD_RECORDINGS["recordings"]
     CMD_STATUS["status"]
@@ -336,12 +414,14 @@ graph TB
       P_OPEN["open.js"]
       P_RECORD["record.js"]
       P_REPLAY["replay.js"]
+      P_DOCTOR["doctor.js"]
     end
     subgraph PLAYWRIGHT["playwright/"]
       PW_CAPTURE["capture.js"]
       PW_OPEN["open.js"]
       PW_RECORD["record.js"]
       PW_REPLAY["replay.js"]
+      PW_DOCTOR["doctor.js"]
     end
   end
 
@@ -350,6 +430,7 @@ graph TB
     HEURISTICS["heuristics.js\n(login detection:\nURL + cookie + regex)"]
     RECORDER["recorder.js\n(overlay UI + action\ncapture + writeFileSync)"]
     REPLAYER["replayer.js\n(action execution +\nvisual cursor + fallback)"]
+    DOCTOR_CORE["doctor.js\n(session health checks:\nHTTP + redirect + cookies\n+ page content)"]
     CSS_GEN["css-selector-generator\n(robust CSS selectors)"]
   end
 
@@ -371,20 +452,23 @@ graph TB
   CMD_OPEN --> P_OPEN & PW_OPEN
   CMD_RECORD --> P_RECORD & PW_RECORD
   CMD_REPLAY --> P_REPLAY & PW_REPLAY
+  CMD_DOCTOR --> P_DOCTOR & PW_DOCTOR
   CMD_LIST & CMD_RECORDINGS & CMD_STATUS & CMD_CLEAN --> STORAGE
 
-  P_CAPTURE & P_OPEN & P_RECORD & P_REPLAY --> P_BROWSER
+  P_CAPTURE & P_OPEN & P_RECORD & P_REPLAY & P_DOCTOR --> P_BROWSER
   P_BROWSER --> PAGE
 
   P_CAPTURE --> HEURISTICS & SNAPSHOT
   P_OPEN --> SNAPSHOT
   P_RECORD --> RECORDER
   P_REPLAY --> REPLAYER
+  P_DOCTOR --> DOCTOR_CORE
 
   PW_CAPTURE --> HEURISTICS & SNAPSHOT
   PW_OPEN --> SNAPSHOT
   PW_RECORD --> RECORDER
   PW_REPLAY --> REPLAYER
+  PW_DOCTOR --> DOCTOR_CORE
 
   RECORDER --> CSS_GEN
   RECORDER --> OVERLAY
@@ -394,8 +478,10 @@ graph TB
   HEURISTICS --> CDP
   SNAPSHOT --> STORAGE
 
-  P_CAPTURE & P_OPEN & P_RECORD & P_REPLAY --> STORAGE
-  PW_CAPTURE & PW_OPEN & PW_RECORD & PW_REPLAY --> STORAGE
+  DOCTOR_CORE --> PAGE & CDP
+
+  P_CAPTURE & P_OPEN & P_RECORD & P_REPLAY & P_DOCTOR --> STORAGE
+  PW_CAPTURE & PW_OPEN & PW_RECORD & PW_REPLAY & PW_DOCTOR --> STORAGE
 
   STORAGE --> SNAP_FILE & SCREENSHOTS & ACTIONS & REC_META
 
@@ -635,17 +721,20 @@ sessionsnap/
       heuristics.js         # Login detection logic (URL + cookie polling)
       recorder.js           # Injected script + overlay UI for recording
       replayer.js           # Replay engine for recorded actions
+      doctor.js             # Session health checks (HTTP, redirect, cookies, content)
     puppeteer/
       browser.js            # Chrome/Chromium executable discovery
       capture.js            # Capture session via CDP
       open.js               # Open URL with saved profile + update on close
       record.js             # Record user actions via Puppeteer
       replay.js             # Replay recorded actions via Puppeteer
+      doctor.js             # Health check via Puppeteer
     playwright/
       capture.js            # Capture session via storageState
       open.js               # Open URL with saved profile + update on close
       record.js             # Record user actions via Playwright
       replay.js             # Replay recorded actions via Playwright
+      doctor.js             # Health check via Playwright
     store.js                # Profile directory, metadata & JSON I/O
   test/
     store.test.js

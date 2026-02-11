@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
 import { Command } from 'commander';
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, access } from 'node:fs/promises';
 import { join } from 'node:path';
-import { getProfileDir, loadSnapshot, loadActions, listProfiles, listActionFiles } from '../src/store.js';
+import { getProfileDir, loadSnapshot, loadActions, listProfiles, listActionFiles, deleteProfile } from '../src/store.js';
 
 const program = new Command();
 
@@ -284,6 +284,50 @@ program
     } catch {
       console.log(`Screenshots:  (directory not found)`);
       console.log(`Recordings:   (directory not found)`);
+    }
+  });
+
+program
+  .command('clean')
+  .description('Delete a profile and all its data (snapshot, screenshots, recordings)')
+  .requiredOption('--profile <name>', 'Profile name to delete')
+  .option('--force', 'Skip confirmation prompt')
+  .action(async (opts) => {
+    try {
+      // Verify profile exists
+      try {
+        await loadSnapshot(opts.profile);
+      } catch {
+        // Profile might exist but snapshot might be missing, check directory
+        try {
+          const dir = getProfileDir(opts.profile);
+          await access(dir);
+        } catch {
+          console.error(`[sessionsnap] Profile "${opts.profile}" not found.`);
+          process.exit(1);
+        }
+      }
+
+      // Confirmation prompt (unless --force)
+      if (!opts.force) {
+        const readline = await import('node:readline/promises');
+        const rl = readline.createInterface({
+          input: process.stdin,
+          output: process.stdout,
+        });
+        const answer = await rl.question(`[sessionsnap] Delete profile "${opts.profile}" and all its data? (yes/no): `);
+        rl.close();
+        if (answer.toLowerCase() !== 'yes' && answer.toLowerCase() !== 'y') {
+          console.log('[sessionsnap] Cancelled.');
+          return;
+        }
+      }
+
+      const deletedPath = await deleteProfile(opts.profile);
+      console.log(`[sessionsnap] Profile "${opts.profile}" deleted: ${deletedPath}`);
+    } catch (err) {
+      console.error(`[sessionsnap] Error: ${err.message}`);
+      process.exit(1);
     }
   });
 

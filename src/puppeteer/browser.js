@@ -63,28 +63,36 @@ export function findChromeExecutable() {
   }
   
   // Try to find via command line (works on macOS and Linux)
-  if (platform === 'darwin' || platform === 'linux') {
+  if (platform === 'darwin') {
+    // macOS: use mdfind to find Chrome.app, then construct executable path
     try {
-      const commands = platform === 'darwin' 
-        ? ['mdfind "kMDItemCFBundleIdentifier == \'com.google.Chrome\'" | head -1']
-        : ['which google-chrome', 'which chromium', 'which chromium-browser'];
+      const result = execSync('mdfind "kMDItemCFBundleIdentifier == \'com.google.Chrome\'"', { 
+        encoding: 'utf8', 
+        stdio: 'pipe',
+        maxBuffer: 1024 * 1024 // 1MB buffer
+      }).trim().split('\n')[0]; // Get first result
       
-      for (const cmd of commands) {
-        try {
-          const result = execSync(cmd, { encoding: 'utf8', stdio: 'pipe' }).trim();
-          if (result && existsSync(result)) {
-            // On macOS, mdfind returns the .app path, need to append the executable
-            if (platform === 'darwin' && result.endsWith('.app')) {
-              return `${result}/Contents/MacOS/Google Chrome`;
-            }
-            return result;
-          }
-        } catch {
-          // Command failed, try next
+      if (result && result.endsWith('.app')) {
+        const executablePath = `${result}/Contents/MacOS/Google Chrome`;
+        if (existsSync(executablePath)) {
+          return executablePath;
         }
       }
     } catch {
-      // Fallback failed
+      // mdfind failed, continue to next method
+    }
+  } else if (platform === 'linux') {
+    // Linux: try which commands
+    const commands = ['which google-chrome', 'which chromium', 'which chromium-browser'];
+    for (const cmd of commands) {
+      try {
+        const result = execSync(cmd, { encoding: 'utf8', stdio: 'pipe' }).trim();
+        if (result && existsSync(result)) {
+          return result;
+        }
+      } catch {
+        // Command failed, try next
+      }
     }
   }
   

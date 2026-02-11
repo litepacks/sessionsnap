@@ -1,6 +1,6 @@
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { mkdir, writeFile, readFile, readdir, access } from 'node:fs/promises';
+import { mkdir, writeFile, readFile, readdir, access, rm } from 'node:fs/promises';
 
 const BASE_DIR = join(homedir(), '.sessionsnap', 'profiles');
 
@@ -120,4 +120,15 @@ export async function listProfiles() {
   } catch {
     return [];
   }
+}
+
+export async function deleteProfile(profile) {
+  const profileDir = getProfileDir(profile);
+  try {
+    await access(profileDir);
+  } catch {
+    throw new Error(`Profile "${profile}" not found.`);
+  }
+  await rm(profileDir, { recursive: true, force: true });
+  return profileDir;
 }

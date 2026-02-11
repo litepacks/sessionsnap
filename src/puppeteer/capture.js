@@ -7,16 +7,31 @@ import { getChromeExecutable } from './browser.js';
 export async function capture(url, { profile, out, waitMinutes, targetPattern, record }) {
   const puppeteer = await import('puppeteer-core');
   const userDataDir = await ensureProfileDir(profile);
-  const executablePath = getChromeExecutable();
+  let executablePath;
+  try {
+    executablePath = getChromeExecutable();
+    console.log(`[sessionsnap] Using Chrome: ${executablePath}`);
+  } catch (err) {
+    console.error(`[sessionsnap] Error: ${err.message}`);
+    throw err;
+  }
 
   console.log('[sessionsnap] Launching browser (Puppeteer)...');
-  const browser = await puppeteer.default.launch({
-    headless: false,
-    executablePath,
-    userDataDir,
-    defaultViewport: DEFAULT_VIEWPORT,
-    args: [`--window-size=${DEFAULT_VIEWPORT.width},${DEFAULT_VIEWPORT.height}`],
-  });
+  let browser;
+  try {
+    browser = await puppeteer.default.launch({
+      headless: false,
+      executablePath,
+      userDataDir,
+      defaultViewport: DEFAULT_VIEWPORT,
+      args: [`--window-size=${DEFAULT_VIEWPORT.width},${DEFAULT_VIEWPORT.height}`],
+    });
+  } catch (err) {
+    console.error(`[sessionsnap] Failed to launch browser: ${err.message}`);
+    console.error(`[sessionsnap] Chrome path: ${executablePath}`);
+    console.error(`[sessionsnap] Make sure Chrome is installed and the path is correct.`);
+    throw err;
+  }
 
   const page = (await browser.pages())[0] ?? await browser.newPage();
 

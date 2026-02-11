@@ -218,6 +218,19 @@ export async function replayActions(page, actions, { runner, speed = 1, bail = f
       mousemoveBatchStart = -1;
     }
 
+    // If previous action was navigation, ensure page is ready before continuing
+    if (i > 0 && actions[i - 1].type === 'navigation') {
+      try {
+        if (runner === 'puppeteer') {
+          await page.waitForFunction(() => document.readyState === 'complete', { timeout: 3000 }).catch(() => {});
+        } else {
+          await page.waitForLoadState('domcontentloaded', { timeout: 3000 }).catch(() => {});
+        }
+      } catch {
+        // Ignore timeout, continue anyway
+      }
+    }
+
     // Calculate delay from timestamps if available
     let delay = baseDelay;
     if (i > 0 && actions[i].timestamp && actions[i - 1].timestamp) {
@@ -251,6 +264,22 @@ export async function replayActions(page, actions, { runner, speed = 1, bail = f
 
     try {
       await executeAction(page, action, runner);
+      
+      // After navigation, ensure page is fully loaded before continuing
+      if (action.type === 'navigation') {
+        try {
+          if (runner === 'puppeteer') {
+            await page.waitForFunction(() => document.readyState === 'complete', { timeout: 5000 }).catch(() => {});
+            await page.waitForNetworkIdle({ idleTime: 500, timeout: 5000 }).catch(() => {});
+          } else {
+            await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+            await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => {});
+          }
+        } catch {
+          // Ignore timeout, continue anyway
+        }
+      }
+      
       if (onAction) onAction(action, i, actions.length);
       console.log(`[sessionsnap] [${i + 1}/${actions.length}] ${action.type}: ${describeAction(action)}`);
     } catch (err) {
@@ -771,13 +800,27 @@ async function executeSubmit(page, action, runner) {
 async function executeNavigation(page, action, runner) {
   if (action.to) {
     try {
+      // Wait for page to fully load before continuing
       if (runner === 'puppeteer') {
-        await page.goto(action.to, { waitUntil: 'domcontentloaded', timeout: 10000 });
+        await page.goto(action.to, { waitUntil: 'networkidle0', timeout: 30000 });
+        // Additional wait to ensure page is ready
+        await page.waitForFunction(() => document.readyState === 'complete', { timeout: 5000 }).catch(() => {});
       } else {
-        await page.goto(action.to, { waitUntil: 'domcontentloaded', timeout: 10000 });
+        await page.goto(action.to, { waitUntil: 'networkidle', timeout: 30000 });
+        await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
       }
-    } catch {
-      console.log(`[sessionsnap]   Navigation to ${action.to} timed out, continuing...`);
+    } catch (err) {
+      console.log(`[sessionsnap]   Navigation to ${action.to} failed: ${err.message}, trying domcontentloaded...`);
+      // Fallback to domcontentloaded if networkidle times out
+      try {
+        if (runner === 'puppeteer') {
+          await page.goto(action.to, { waitUntil: 'domcontentloaded', timeout: 10000 });
+        } else {
+          await page.goto(action.to, { waitUntil: 'domcontentloaded', timeout: 10000 });
+        }
+      } catch {
+        console.log(`[sessionsnap]   Navigation to ${action.to} timed out, continuing...`);
+      }
     }
   }
 }

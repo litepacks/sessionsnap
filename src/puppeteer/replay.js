@@ -27,8 +27,20 @@ export async function replay(actionsData, { profile, speed, headed, bail, visual
   const startUrl = actionsData[0]?.url;
   if (startUrl) {
     console.log(`[sessionsnap] Navigating to starting URL: ${startUrl}`);
-    await page.goto(startUrl, { waitUntil: 'domcontentloaded' });
-    await page.waitForNetworkIdle({ idleTime: 1000, timeout: 10000 }).catch(() => {});
+    try {
+      // Wait for page to fully load
+      await page.goto(startUrl, { waitUntil: 'networkidle0', timeout: 30000 });
+      // Additional wait to ensure page is ready
+      await page.waitForFunction(() => document.readyState === 'complete', { timeout: 5000 }).catch(() => {});
+    } catch (err) {
+      console.log(`[sessionsnap] Initial navigation timeout, trying domcontentloaded...`);
+      // Fallback to domcontentloaded if networkidle times out
+      await page.goto(startUrl, { waitUntil: 'domcontentloaded', timeout: 10000 });
+      await page.waitForNetworkIdle({ idleTime: 1000, timeout: 10000 }).catch(() => {});
+    }
+  } else {
+    // If no start URL, wait for page to be ready
+    await page.waitForFunction(() => document.readyState === 'complete', { timeout: 5000 }).catch(() => {});
   }
 
   // Replay all actions

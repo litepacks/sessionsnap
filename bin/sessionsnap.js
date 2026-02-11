@@ -3,7 +3,7 @@
 import { Command } from 'commander';
 import { readdir, readFile, access } from 'node:fs/promises';
 import { join } from 'node:path';
-import { getProfileDir, loadSnapshot, loadActions, listProfiles, listActionFiles, deleteProfile } from '../src/store.js';
+import { getProfileDir, loadSnapshot, loadActions, listProfiles, listActionFiles, deleteProfile, loadRecordingByName, listNamedRecordings } from '../src/store.js';
 
 const program = new Command();
 
@@ -20,16 +20,15 @@ program
   .option('--out <file>', 'Custom output path for the snapshot JSON')
   .option('--wait <minutes>', 'Max minutes to wait for login', parseFloat)
   .option('--target <pattern>', 'Regex pattern to wait for in URL (e.g., "/dashboard" or "^https://.*/app")')
-  .option('--record', 'Record user actions (clicks, inputs, navigations)')
   .action(async (url, opts) => {
     validateRunner(opts.runner);
     try {
       if (opts.runner === 'puppeteer') {
         const { capture } = await import('../src/puppeteer/capture.js');
-        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, targetPattern: opts.target, record: opts.record });
+        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, targetPattern: opts.target });
       } else {
         const { capture } = await import('../src/playwright/capture.js');
-        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, targetPattern: opts.target, record: opts.record });
+        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, targetPattern: opts.target });
       }
     } catch (err) {
       console.error(`[sessionsnap] Error: ${err.message}`);
@@ -42,16 +41,37 @@ program
   .description('Open a URL using a previously captured session profile')
   .option('--runner <runner>', 'Browser runner: puppeteer or playwright', 'puppeteer')
   .requiredOption('--profile <name>', 'Profile name to load')
-  .option('--record', 'Record user actions (clicks, inputs, navigations)')
   .action(async (url, opts) => {
     validateRunner(opts.runner);
     try {
       if (opts.runner === 'puppeteer') {
         const { open } = await import('../src/puppeteer/open.js');
-        await open(url, { profile: opts.profile, record: opts.record });
+        await open(url, { profile: opts.profile });
       } else {
         const { open } = await import('../src/playwright/open.js');
-        await open(url, { profile: opts.profile, record: opts.record });
+        await open(url, { profile: opts.profile });
+      }
+    } catch (err) {
+      console.error(`[sessionsnap] Error: ${err.message}`);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('record <url>')
+  .description('Record user actions on an existing session profile (start/stop via on-page overlay)')
+  .option('--runner <runner>', 'Browser runner: puppeteer or playwright', 'puppeteer')
+  .requiredOption('--profile <name>', 'Profile name to load')
+  .option('--name <recordingName>', 'Pre-set recording name (auto-starts recording)')
+  .action(async (url, opts) => {
+    validateRunner(opts.runner);
+    try {
+      if (opts.runner === 'puppeteer') {
+        const { record } = await import('../src/puppeteer/record.js');
+        await record(url, { profile: opts.profile, recordName: opts.name });
+      } else {
+        const { record } = await import('../src/playwright/record.js');
+        await record(url, { profile: opts.profile, recordName: opts.name });
       }
     } catch (err) {
       console.error(`[sessionsnap] Error: ${err.message}`);
@@ -162,10 +182,17 @@ program
       magenta: (s) => `\x1b[35m${s}\x1b[0m`,
       dim:     (s) => `\x1b[2m${s}\x1b[0m`,
       red:     (s) => `\x1b[31m${s}\x1b[0m`,
+      white:   (s) => `\x1b[37m${s}\x1b[0m`,
     };
 
+    // Load named recordings from metadata
+    const namedRecordings = await listNamedRecordings(opts.profile);
+    const namedFileSet = new Set(namedRecordings.map((r) => r.file));
+
+    // Load all action files (including unnamed)
     const files = await listActionFiles(opts.profile);
-    if (files.length === 0) {
+
+    if (files.length === 0 && namedRecordings.length === 0) {
       console.log(`[sessionsnap] No recordings found for profile "${opts.profile}".`);
       return;
     }
@@ -178,24 +205,18 @@ program
       const actions = JSON.parse(raw);
       const count = Array.isArray(actions) ? actions.length : 0;
 
-      // Extract label and timestamp from filename: actions-<label>-<timestamp>.json
-      const match = file.match(/^actions-(.+?)-(\d{4}-\d{2}-\d{2}T.+)\.json$/);
-      const label = match ? match[1] : '?';
-      const tsRaw = match ? match[2].replace(/-/g, (m, offset) => {
-        // Restore ISO date: first 10 chars use '-', rest use ':' and '.'
-        return offset < 10 ? '-' : offset === 19 ? '.' : ':';
-      }) : '';
+      // Check if this file has a name in metadata
+      const named = namedRecordings.find((r) => r.file === file);
+      const recordingName = named ? named.name : null;
 
       let dateStr = '';
       let relDate = '';
-      if (count > 0 && actions[0].timestamp) {
+      if (named && named.createdAt) {
+        dateStr = named.createdAt;
+        relDate = timeSince(dateStr);
+      } else if (count > 0 && actions[0].timestamp) {
         dateStr = new Date(actions[0].timestamp).toISOString();
         relDate = timeSince(dateStr);
-      } else if (tsRaw) {
-        try {
-          dateStr = new Date(tsRaw).toISOString();
-          relDate = timeSince(dateStr);
-        } catch { /* invalid date */ }
       }
 
       // Summarize action types
@@ -206,7 +227,7 @@ program
         }
       }
 
-      entries.push({ file, label, count, date: dateStr, relDate, types });
+      entries.push({ file, name: recordingName, count, date: dateStr, relDate, types });
     }
 
     if (opts.json) {
@@ -218,13 +239,15 @@ program
     for (let i = 0; i < entries.length; i++) {
       const e = entries[i];
       const num = c.dim(`${i + 1}.`);
-      const name = c.bold(c.green(e.file));
+      const displayName = e.name
+        ? `${c.bold(c.green(e.name))} ${c.dim(`(${e.file})`)}`
+        : c.bold(c.white(e.file));
       const countStr = e.count > 0 ? c.cyan(`${e.count} actions`) : c.red('empty');
-      const labelStr = c.magenta(`[${e.label}]`);
       const dateInfo = e.relDate ? c.yellow(`(${e.relDate})`) : '';
+      const replayHint = e.name ? c.dim(`replay: --name "${e.name}"`) : c.dim(`replay: --file "${e.file}"`);
 
-      console.log(`  ${num} ${name}`);
-      console.log(`     ${labelStr}  ${countStr}  ${dateInfo}`);
+      console.log(`  ${num} ${displayName}`);
+      console.log(`     ${countStr}  ${dateInfo}  ${replayHint}`);
 
       if (e.count > 0) {
         const typeSummary = Object.entries(e.types)
@@ -336,6 +359,7 @@ program
   .description('Replay previously recorded actions on a saved session')
   .option('--runner <runner>', 'Browser runner: puppeteer or playwright', 'puppeteer')
   .requiredOption('--profile <name>', 'Profile name to load')
+  .option('--name <recordingName>', 'Recording name to replay (from recordings.json)')
   .option('--file <name>', 'Specific actions JSON file to replay (defaults to latest)')
   .option('--speed <multiplier>', 'Playback speed multiplier (default: 1)', parseFloat, 1)
   .option('--headless', 'Run in headless mode')
@@ -344,7 +368,14 @@ program
   .action(async (opts) => {
     validateRunner(opts.runner);
     try {
-      const actions = await loadActions(opts.profile, opts.file);
+      let actions;
+      if (opts.name) {
+        // Load by recording name
+        actions = await loadRecordingByName(opts.profile, opts.name);
+      } else {
+        // Load by file or latest
+        actions = await loadActions(opts.profile, opts.file);
+      }
       console.log(`[sessionsnap] Loaded ${actions.length} actions.`);
 
       const replayOpts = {

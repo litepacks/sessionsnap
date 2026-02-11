@@ -1,10 +1,9 @@
 import { ensureProfileDir, saveSnapshot, saveScreenshot, DEFAULT_VIEWPORT } from '../store.js';
 import { waitForLoginComplete } from '../core/heuristics.js';
 import { createSnapshot, normalizePuppeteerCookies } from '../core/snapshot.js';
-import { setupRecorder } from '../core/recorder.js';
 import { getChromeExecutable } from './browser.js';
 
-export async function capture(url, { profile, out, waitMinutes, targetPattern, record }) {
+export async function capture(url, { profile, out, waitMinutes, targetPattern }) {
   const puppeteer = await import('puppeteer-core');
   const userDataDir = await ensureProfileDir(profile);
   let executablePath;
@@ -35,11 +34,6 @@ export async function capture(url, { profile, out, waitMinutes, targetPattern, r
 
   const page = (await browser.pages())[0] ?? await browser.newPage();
 
-  let recorder = null;
-  if (record) {
-    recorder = await setupRecorder(page, 'puppeteer', userDataDir, 'capture');
-  }
-
   console.log(`[sessionsnap] Navigating to: ${url}`);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
 
@@ -47,9 +41,6 @@ export async function capture(url, { profile, out, waitMinutes, targetPattern, r
     console.log(`[sessionsnap] Please log in manually. Waiting for URL matching pattern: ${targetPattern}`);
   } else {
     console.log('[sessionsnap] Please log in manually. Login completion will be detected automatically.');
-  }
-  if (record) {
-    console.log('[sessionsnap] Recording actions... (press Ctrl+C to stop early)');
   }
 
   const detected = await waitForLoginComplete(page, { runner: 'puppeteer', waitMinutes, targetPattern });
@@ -61,10 +52,6 @@ export async function capture(url, { profile, out, waitMinutes, targetPattern, r
   // Wait for all network requests to settle, then screenshot
   await page.waitForNetworkIdle({ idleTime: 1000, timeout: 15000 }).catch(() => {});
   await saveScreenshot(page, profile, 'capture');
-
-  if (recorder) {
-    console.log(`[sessionsnap] Recorded ${recorder.count} actions → ${recorder.filePath}`);
-  }
 
   // Capture cookies via CDP
   const client = await page.createCDPSession();

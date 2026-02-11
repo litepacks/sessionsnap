@@ -132,3 +132,65 @@ export async function deleteProfile(profile) {
   await rm(profileDir, { recursive: true, force: true });
   return profileDir;
 }
+
+// --- Named recordings metadata ---
+
+export function getRecordingsMetadataPath(profile) {
+  return join(getProfileDir(profile), 'recordings.json');
+}
+
+export async function loadRecordingsMetadata(profile) {
+  const metaPath = getRecordingsMetadataPath(profile);
+  try {
+    await access(metaPath);
+    const raw = await readFile(metaPath, 'utf-8');
+    return JSON.parse(raw);
+  } catch {
+    return {};
+  }
+}
+
+export async function saveRecordingMetadata(profile, name, filename, metadata = {}) {
+  await ensureProfileDir(profile);
+  const metaPath = getRecordingsMetadataPath(profile);
+  const existing = await loadRecordingsMetadata(profile);
+  existing[name] = {
+    file: filename,
+    createdAt: metadata.createdAt || new Date().toISOString(),
+    actionCount: metadata.actionCount || 0,
+  };
+  await writeFile(metaPath, JSON.stringify(existing, null, 2), 'utf-8');
+}
+
+export function getNamedActionsPath(profile, name) {
+  // Sanitize name for filesystem: replace invalid chars with underscores
+  const safeName = name.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return join(getProfileDir(profile), `actions-${safeName}.json`);
+}
+
+export async function loadRecordingByName(profile, name) {
+  const meta = await loadRecordingsMetadata(profile);
+  const entry = meta[name];
+  if (!entry) {
+    throw new Error(`Recording "${name}" not found for profile "${profile}". Available: ${Object.keys(meta).join(', ') || '(none)'}`);
+  }
+  const filePath = join(getProfileDir(profile), entry.file);
+  try {
+    await access(filePath);
+  } catch {
+    throw new Error(`Recording file not found: ${filePath}`);
+  }
+  const raw = await readFile(filePath, 'utf-8');
+  const actions = JSON.parse(raw);
+  console.log(`[sessionsnap] Loading recording "${name}": ${entry.file} (${actions.length} actions)`);
+  return actions;
+}
+
+export async function listNamedRecordings(profile) {
+  const meta = await loadRecordingsMetadata(profile);
+  const result = [];
+  for (const [name, entry] of Object.entries(meta)) {
+    result.push({ name, ...entry });
+  }
+  return result.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+}

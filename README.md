@@ -353,10 +353,16 @@ sessionsnap replay --profile acme --name "checkout-flow"
 # 5. Open — browse with saved session (no recording)
 sessionsnap open https://app.acmecorp.io/settings --profile acme
 
-# 6. List recordings
+# 6. Export encrypted session for CI
+sessionsnap export --profile acme --key "my-secret" --stdout
+
+# 7. Import session in CI
+echo "$BUNDLE" | sessionsnap import --profile acme --key "my-secret" --stdin
+
+# 8. List recordings
 sessionsnap recordings --profile acme
 
-# 7. Clean up
+# 9. Clean up
 sessionsnap clean --profile acme --force
 ```
 
@@ -389,6 +395,147 @@ sessionsnap clean --profile acme --force
 
 After using `open`, an `updatedAt` field is added to `meta`.
 
+## CI Integration
+
+Export encrypted session bundles for use in CI/CD pipelines. Sessions are encrypted with AES-256-GCM — zero external dependencies, uses Node.js built-in `node:crypto`.
+
+### `export` — Encrypt a session for CI
+
+```bash
+sessionsnap export \
+  --profile <name> \
+  --key <passphrase> \
+  [--out <file>] \
+  [--stdout]
+```
+
+- `--key` encryption passphrase (also reads `SESSIONSNAP_KEY` env var)
+- `--out` writes to a `.enc` file (default: `<profile>.enc`)
+- `--stdout` outputs base64 to stdout (for storing as CI secret)
+
+The bundle includes: `snapshot.json` + `recordings.json` + all `actions-*.json` files.
+
+### `import` — Decrypt and restore a session
+
+```bash
+sessionsnap import \
+  --profile <name> \
+  --key <passphrase> \
+  [--file <path>] \
+  [--stdin]
+```
+
+- `--file` reads from an `.enc` file
+- `--stdin` reads base64 from stdin
+
+### Encrypted Bundle Format
+
+```
+[16 bytes salt][12 bytes IV][16 bytes authTag][...ciphertext...]
+```
+
+Key derivation: `PBKDF2(passphrase, salt, 100000 iterations, 32 bytes, SHA-256)` produces a 256-bit AES key.
+
+The plaintext payload is a JSON bundle:
+
+```json
+{
+  "version": 1,
+  "profile": "acme",
+  "exportedAt": "2026-02-11T...",
+  "snapshot": { "meta": {}, "cookies": [], "origins": [] },
+  "recordings": { "checkout-flow": { "file": "actions-checkout_flow.json" } },
+  "actions": {
+    "actions-checkout_flow.json": [{ "type": "click", "..." : "..." }]
+  }
+}
+```
+
+### Example: Local Export
+
+```bash
+# Export to file
+sessionsnap export --profile acme --key "my-secret-key" --out acme.enc
+
+# Export as base64 (copy to clipboard on macOS)
+sessionsnap export --profile acme --key "my-secret-key" --stdout | pbcopy
+```
+
+### Example: GitHub Actions
+
+```yaml
+name: E2E Tests
+on: [push]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - run: npm ci
+
+      # Import encrypted session from GitHub secret
+      - name: Import session
+        run: echo "$SESSIONSNAP_BUNDLE" | npx sessionsnap import --profile acme --key "$SESSIONSNAP_KEY" --stdin
+        env:
+          SESSIONSNAP_BUNDLE: ${{ secrets.SESSIONSNAP_BUNDLE }}
+          SESSIONSNAP_KEY: ${{ secrets.SESSIONSNAP_KEY }}
+
+      # Verify session is still valid
+      - name: Check session health
+        run: npx sessionsnap doctor --profile acme
+
+      # Run recorded test flow
+      - name: Replay test
+        run: npx sessionsnap replay --profile acme --name "checkout-flow" --headless --bail
+```
+
+### Example: GitLab CI
+
+```yaml
+e2e-test:
+  image: node:20
+  stage: test
+  script:
+    - npm ci
+    - echo "$SESSIONSNAP_BUNDLE" | npx sessionsnap import --profile acme --key "$SESSIONSNAP_KEY" --stdin
+    - npx sessionsnap doctor --profile acme
+    - npx sessionsnap replay --profile acme --name "checkout-flow" --headless --bail
+  variables:
+    SESSIONSNAP_BUNDLE: $SESSIONSNAP_BUNDLE
+    SESSIONSNAP_KEY: $SESSIONSNAP_KEY
+```
+
+### CI Workflow
+
+```mermaid
+sequenceDiagram
+  actor Dev as Developer
+  participant Local as Local Machine
+  participant Secret as CI Secrets
+  participant CI as CI Pipeline
+
+  Dev->>Local: sessionsnap capture --profile acme
+  Dev->>Local: sessionsnap record --profile acme --name "flow"
+  Dev->>Local: sessionsnap export --profile acme --key $KEY --stdout
+  Local-->>Secret: Store base64 as SESSIONSNAP_BUNDLE
+
+  Note over Secret,CI: Pipeline triggered
+
+  CI->>Secret: Read SESSIONSNAP_BUNDLE + SESSIONSNAP_KEY
+  CI->>CI: sessionsnap import --profile acme --key $KEY --stdin
+  CI->>CI: sessionsnap doctor --profile acme
+  CI->>CI: sessionsnap replay --profile acme --name "flow" --headless --bail
+  alt Session expired
+    CI->>CI: Exit code 1 — notify developer
+  else Session valid
+    CI->>CI: Tests pass
+  end
+```
+
 ## Architecture
 
 ### High-Level Overview
@@ -401,6 +548,8 @@ graph TB
     CMD_RECORD["record"]
     CMD_REPLAY["replay"]
     CMD_DOCTOR["doctor"]
+    CMD_EXPORT["export"]
+    CMD_IMPORT["import"]
     CMD_LIST["list"]
     CMD_RECORDINGS["recordings"]
     CMD_STATUS["status"]
@@ -431,6 +580,8 @@ graph TB
     RECORDER["recorder.js\n(overlay UI + action\ncapture + writeFileSync)"]
     REPLAYER["replayer.js\n(action execution +\nvisual cursor + fallback)"]
     DOCTOR_CORE["doctor.js\n(session health checks:\nHTTP + redirect + cookies\n+ page content)"]
+    CIPHER["cipher.js\n(AES-256-GCM\nencrypt/decrypt)"]
+    BUNDLE["bundle.js\n(profile JSON\nbundling)"]
     CSS_GEN["css-selector-generator\n(robust CSS selectors)"]
   end
 
@@ -453,6 +604,10 @@ graph TB
   CMD_RECORD --> P_RECORD & PW_RECORD
   CMD_REPLAY --> P_REPLAY & PW_REPLAY
   CMD_DOCTOR --> P_DOCTOR & PW_DOCTOR
+  CMD_EXPORT --> BUNDLE
+  CMD_IMPORT --> BUNDLE
+  BUNDLE --> CIPHER
+  BUNDLE --> STORAGE
   CMD_LIST & CMD_RECORDINGS & CMD_STATUS & CMD_CLEAN --> STORAGE
 
   P_CAPTURE & P_OPEN & P_RECORD & P_REPLAY & P_DOCTOR --> P_BROWSER
@@ -722,6 +877,8 @@ sessionsnap/
       recorder.js           # Injected script + overlay UI for recording
       replayer.js           # Replay engine for recorded actions
       doctor.js             # Session health checks (HTTP, redirect, cookies, content)
+      cipher.js             # AES-256-GCM encrypt/decrypt (node:crypto)
+      bundle.js             # Profile JSON bundling for export/import
     puppeteer/
       browser.js            # Chrome/Chromium executable discovery
       capture.js            # Capture session via CDP

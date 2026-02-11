@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 
 import { Command } from 'commander';
-import { readdir, readFile, access } from 'node:fs/promises';
-import { join } from 'node:path';
+import { readdir, readFile, writeFile, access } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
 import { getProfileDir, loadSnapshot, loadActions, listProfiles, listActionFiles, deleteProfile, loadRecordingByName, listNamedRecordings } from '../src/store.js';
+import { encrypt, decrypt } from '../src/core/cipher.js';
+import { exportBundle, importBundle } from '../src/core/bundle.js';
 
 const program = new Command();
 
@@ -415,6 +417,95 @@ program
       if (!result.healthy) {
         process.exit(1);
       }
+    } catch (err) {
+      console.error(`[sessionsnap] Error: ${err.message}`);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('export')
+  .description('Export an encrypted session bundle for CI (snapshot + recordings)')
+  .requiredOption('--profile <name>', 'Profile name to export')
+  .requiredOption('--key <passphrase>', 'Encryption passphrase (or use SESSIONSNAP_KEY env var)')
+  .option('--out <file>', 'Output file path (default: <profile>.enc)')
+  .option('--stdout', 'Output base64 to stdout (for piping into CI secrets)')
+  .action(async (opts) => {
+    try {
+      const passphrase = opts.key || process.env.SESSIONSNAP_KEY;
+      if (!passphrase) {
+        console.error('[sessionsnap] Error: --key or SESSIONSNAP_KEY env var is required.');
+        process.exit(1);
+      }
+
+      console.log(`[sessionsnap] Exporting profile "${opts.profile}"...`);
+      const bundle = await exportBundle(opts.profile);
+      const plaintext = JSON.stringify(bundle);
+      const encrypted = encrypt(plaintext, passphrase);
+
+      const actionCount = Object.keys(bundle.actions).length;
+      const recordingCount = Object.keys(bundle.recordings).length;
+
+      if (opts.stdout) {
+        // Output base64 to stdout (no extra logging to stdout)
+        process.stdout.write(encrypted.toString('base64'));
+      } else {
+        const outPath = resolve(opts.out || `${opts.profile}.enc`);
+        await writeFile(outPath, encrypted);
+        console.log(`[sessionsnap] Exported: ${outPath}`);
+        console.log(`[sessionsnap]   Snapshot: ✓  Recordings: ${recordingCount}  Action files: ${actionCount}`);
+        console.log(`[sessionsnap]   Size: ${(encrypted.length / 1024).toFixed(1)} KB (encrypted)`);
+      }
+    } catch (err) {
+      console.error(`[sessionsnap] Error: ${err.message}`);
+      process.exit(1);
+    }
+  });
+
+program
+  .command('import')
+  .description('Import an encrypted session bundle (from export)')
+  .requiredOption('--profile <name>', 'Profile name to import into')
+  .requiredOption('--key <passphrase>', 'Decryption passphrase (or use SESSIONSNAP_KEY env var)')
+  .option('--file <path>', 'Input .enc file path')
+  .option('--stdin', 'Read base64 from stdin')
+  .action(async (opts) => {
+    try {
+      const passphrase = opts.key || process.env.SESSIONSNAP_KEY;
+      if (!passphrase) {
+        console.error('[sessionsnap] Error: --key or SESSIONSNAP_KEY env var is required.');
+        process.exit(1);
+      }
+
+      let encrypted;
+
+      if (opts.stdin) {
+        // Read base64 from stdin
+        const chunks = [];
+        for await (const chunk of process.stdin) {
+          chunks.push(chunk);
+        }
+        const base64 = Buffer.concat(chunks).toString('utf-8').trim();
+        encrypted = Buffer.from(base64, 'base64');
+      } else if (opts.file) {
+        const filePath = resolve(opts.file);
+        encrypted = await readFile(filePath);
+      } else {
+        console.error('[sessionsnap] Error: --file or --stdin is required.');
+        process.exit(1);
+      }
+
+      console.log(`[sessionsnap] Decrypting bundle...`);
+      const plaintext = decrypt(encrypted, passphrase);
+      const bundle = JSON.parse(plaintext);
+
+      console.log(`[sessionsnap] Importing into profile "${opts.profile}"...`);
+      await importBundle(opts.profile, bundle);
+
+      const actionCount = Object.keys(bundle.actions || {}).length;
+      const recordingCount = Object.keys(bundle.recordings || {}).length;
+      console.log(`[sessionsnap] Imported: snapshot ✓  recordings: ${recordingCount}  action files: ${actionCount}`);
+      console.log(`[sessionsnap] Profile "${opts.profile}" is ready.`);
     } catch (err) {
       console.error(`[sessionsnap] Error: ${err.message}`);
       process.exit(1);

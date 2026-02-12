@@ -1,38 +1,11 @@
-import { ensureProfileDir, saveSnapshot, saveScreenshot, DEFAULT_VIEWPORT } from '../store.js';
+import { saveSnapshot, saveScreenshot } from '../store.js';
 import { waitForLoginComplete } from '../core/heuristics.js';
 import { createSnapshot, collectPuppeteerState } from '../core/snapshot.js';
-import { getChromeExecutable, getChromeArgs } from './browser.js';
+import { waitForNetworkIdle } from '../core/lifecycle.js';
+import { launchBrowser } from './browser.js';
 
 export async function capture(url, { profile, out, waitMinutes, targetPattern }) {
-  const puppeteer = await import('puppeteer-core');
-  const userDataDir = await ensureProfileDir(profile);
-  let executablePath;
-  try {
-    executablePath = getChromeExecutable();
-    console.log(`[sessionsnap] Using Chrome: ${executablePath}`);
-  } catch (err) {
-    console.error(`[sessionsnap] Error: ${err.message}`);
-    throw err;
-  }
-
-  console.log('[sessionsnap] Launching browser (Puppeteer)...');
-  let browser;
-  try {
-    browser = await puppeteer.default.launch({
-      headless: false,
-      executablePath,
-      userDataDir,
-      defaultViewport: DEFAULT_VIEWPORT,
-      args: getChromeArgs(DEFAULT_VIEWPORT),
-    });
-  } catch (err) {
-    console.error(`[sessionsnap] Failed to launch browser: ${err.message}`);
-    console.error(`[sessionsnap] Chrome path: ${executablePath}`);
-    console.error(`[sessionsnap] Make sure Chrome is installed and the path is correct.`);
-    throw err;
-  }
-
-  const page = (await browser.pages())[0] ?? await browser.newPage();
+  const { browser, page } = await launchBrowser(profile);
 
   console.log(`[sessionsnap] Navigating to: ${url}`);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -49,11 +22,9 @@ export async function capture(url, { profile, out, waitMinutes, targetPattern })
     console.log('[sessionsnap] Login detected! Capturing session...');
   }
 
-  // Wait for all network requests to settle, then screenshot
-  await page.waitForNetworkIdle({ idleTime: 1000, timeout: 15000 }).catch(() => {});
+  await waitForNetworkIdle(page, 'puppeteer');
   await saveScreenshot(page, profile, 'capture');
 
-  // Capture cookies + localStorage
   const { cookies, origins } = await collectPuppeteerState(page);
   const finalUrl = page.url();
 

@@ -136,3 +136,48 @@ export function getChromeArgs(viewport) {
 
   return args;
 }
+
+/**
+ * Launch a Puppeteer browser with the given profile.
+ * Handles Chrome discovery, error reporting, and first-page retrieval.
+ *
+ * @param {string} profile - Profile name
+ * @param {{ headless?: boolean }} [opts]
+ * @returns {Promise<{ browser: object, page: object, userDataDir: string }>}
+ */
+export async function launchBrowser(profile, opts = {}) {
+  const { ensureProfileDir, DEFAULT_VIEWPORT } = await import('../store.js');
+  const puppeteer = await import('puppeteer-core');
+  const userDataDir = await ensureProfileDir(profile);
+
+  let executablePath;
+  try {
+    executablePath = getChromeExecutable();
+    console.log(`[sessionsnap] Using Chrome: ${executablePath}`);
+  } catch (err) {
+    console.error(`[sessionsnap] Error: ${err.message}`);
+    throw err;
+  }
+
+  const headless = opts.headless ?? false;
+  console.log(`[sessionsnap] Launching browser (Puppeteer${headless ? ', headless' : ''})...`);
+
+  let browser;
+  try {
+    browser = await puppeteer.default.launch({
+      headless,
+      executablePath,
+      userDataDir,
+      defaultViewport: DEFAULT_VIEWPORT,
+      args: getChromeArgs(DEFAULT_VIEWPORT),
+    });
+  } catch (err) {
+    console.error(`[sessionsnap] Failed to launch browser: ${err.message}`);
+    console.error(`[sessionsnap] Chrome path: ${executablePath}`);
+    console.error(`[sessionsnap] Make sure Chrome is installed and the path is correct.`);
+    throw err;
+  }
+
+  const page = (await browser.pages())[0] ?? await browser.newPage();
+  return { browser, page, userDataDir };
+}

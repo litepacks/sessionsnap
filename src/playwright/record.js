@@ -1,22 +1,14 @@
-import { ensureProfileDir, loadSnapshot, saveSnapshot, saveScreenshot, DEFAULT_VIEWPORT, saveRecordingMetadata } from '../store.js';
+import { loadSnapshot, saveScreenshot, saveRecordingMetadata } from '../store.js';
 import { setupRecorder } from '../core/recorder.js';
-import { collectPlaywrightState, updateSnapshot } from '../core/snapshot.js';
+import { collectPlaywrightState } from '../core/snapshot.js';
+import { onTabClose, updateAndSaveSnapshot, waitForNetworkIdle } from '../core/lifecycle.js';
+import { launchContext } from './browser.js';
 
 export async function record(url, { profile, recordName }) {
-  const { chromium } = await import('playwright');
-  const userDataDir = await ensureProfileDir(profile);
-
   // Verify snapshot exists
   await loadSnapshot(profile);
 
-  console.log('[sessionsnap] Launching browser (Playwright)...');
-  const context = await chromium.launchPersistentContext(userDataDir, {
-    headless: false,
-    viewport: DEFAULT_VIEWPORT,
-    args: [`--window-size=${DEFAULT_VIEWPORT.width},${DEFAULT_VIEWPORT.height}`],
-  });
-
-  const page = context.pages()[0] ?? await context.newPage();
+  const { context, page, userDataDir } = await launchContext(profile);
 
   const onStop = async (name, actions, filePath) => {
     const fileName = filePath.split('/').pop();
@@ -34,8 +26,7 @@ export async function record(url, { profile, recordName }) {
   console.log(`[sessionsnap] Navigating to: ${url}`);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
 
-  // Wait for all network requests to settle, then screenshot
-  await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+  await waitForNetworkIdle(page, 'playwright');
   await saveScreenshot(page, profile, 'record');
 
   if (recordName) {
@@ -44,7 +35,10 @@ export async function record(url, { profile, recordName }) {
     console.log('[sessionsnap] Click "Start Recording" in the overlay to begin. Close browser when done.');
   }
 
-  // Wait for either: context close OR recording stop (including resize cancel)
+  // Shut down when last tab is closed
+  onTabClose(page, () => context.close(), () => context.pages());
+
+  // Wait for either: context close OR recording stop
   const closePromise = new Promise((resolve) => {
     context.on('close', () => resolve({ disconnected: true }));
   });
@@ -61,16 +55,7 @@ export async function record(url, { profile, recordName }) {
     process.exit(1);
   }
 
-  // Update session snapshot (cookies + localStorage)
-  try {
-    const { cookies, origins } = await collectPlaywrightState(context);
-    const existing = await loadSnapshot(profile);
-    const updated = updateSnapshot(existing, { cookies, origins });
-    await saveSnapshot(profile, updated);
-    console.log('[sessionsnap] Session updated.');
-  } catch {
-    // Context may be closed already
-  }
+  await updateAndSaveSnapshot(() => collectPlaywrightState(context), profile);
 
   if (!result?.disconnected) {
     console.log(`[sessionsnap] Recorded ${recorder.count} actions → ${recorder.filePath}`);

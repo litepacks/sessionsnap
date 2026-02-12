@@ -1,41 +1,14 @@
-import { ensureProfileDir, loadSnapshot, saveSnapshot, saveScreenshot, DEFAULT_VIEWPORT, saveRecordingMetadata } from '../store.js';
+import { loadSnapshot, saveScreenshot, saveRecordingMetadata } from '../store.js';
 import { setupRecorder } from '../core/recorder.js';
-import { collectPuppeteerState, updateSnapshot } from '../core/snapshot.js';
-import { getChromeExecutable, getChromeArgs } from './browser.js';
+import { collectPuppeteerState } from '../core/snapshot.js';
+import { onTabClose, updateAndSaveSnapshot, waitForNetworkIdle } from '../core/lifecycle.js';
+import { launchBrowser } from './browser.js';
 
 export async function record(url, { profile, recordName }) {
-  const puppeteer = await import('puppeteer-core');
-  const userDataDir = await ensureProfileDir(profile);
-  let executablePath;
-  try {
-    executablePath = getChromeExecutable();
-    console.log(`[sessionsnap] Using Chrome: ${executablePath}`);
-  } catch (err) {
-    console.error(`[sessionsnap] Error: ${err.message}`);
-    throw err;
-  }
-
   // Verify snapshot exists
   await loadSnapshot(profile);
 
-  console.log('[sessionsnap] Launching browser (Puppeteer)...');
-  let browser;
-  try {
-    browser = await puppeteer.default.launch({
-      headless: false,
-      executablePath,
-      userDataDir,
-      defaultViewport: DEFAULT_VIEWPORT,
-      args: getChromeArgs(DEFAULT_VIEWPORT),
-    });
-  } catch (err) {
-    console.error(`[sessionsnap] Failed to launch browser: ${err.message}`);
-    console.error(`[sessionsnap] Chrome path: ${executablePath}`);
-    console.error(`[sessionsnap] Make sure Chrome is installed and the path is correct.`);
-    throw err;
-  }
-
-  const page = (await browser.pages())[0] ?? await browser.newPage();
+  const { browser, page, userDataDir } = await launchBrowser(profile);
 
   const onStop = async (name, actions, filePath) => {
     const fileName = filePath.split('/').pop();
@@ -53,8 +26,7 @@ export async function record(url, { profile, recordName }) {
   console.log(`[sessionsnap] Navigating to: ${url}`);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
 
-  // Wait for all network requests to settle, then screenshot
-  await page.waitForNetworkIdle({ idleTime: 1000, timeout: 15000 }).catch(() => {});
+  await waitForNetworkIdle(page, 'puppeteer');
   await saveScreenshot(page, profile, 'record');
 
   if (recordName) {
@@ -63,7 +35,10 @@ export async function record(url, { profile, recordName }) {
     console.log('[sessionsnap] Click "Start Recording" in the overlay to begin. Close browser when done.');
   }
 
-  // Wait for either: browser close OR recording stop (including resize cancel)
+  // Shut down when last tab is closed
+  onTabClose(page, () => browser.close(), () => browser.pages());
+
+  // Wait for either: browser disconnect OR recording stop
   const disconnectPromise = new Promise((resolve) => {
     browser.on('disconnected', () => resolve({ disconnected: true }));
   });
@@ -80,16 +55,7 @@ export async function record(url, { profile, recordName }) {
     process.exit(1);
   }
 
-  // Update session snapshot (cookies + localStorage)
-  try {
-    const { cookies, origins } = await collectPuppeteerState(page);
-    const existing = await loadSnapshot(profile);
-    const updated = updateSnapshot(existing, { cookies, origins });
-    await saveSnapshot(profile, updated);
-    console.log('[sessionsnap] Session updated.');
-  } catch {
-    // Browser may be closed already
-  }
+  await updateAndSaveSnapshot(() => collectPuppeteerState(page), profile);
 
   if (!result?.disconnected) {
     console.log(`[sessionsnap] Recorded ${recorder.count} actions → ${recorder.filePath}`);

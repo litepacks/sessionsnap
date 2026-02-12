@@ -1,19 +1,11 @@
-import { ensureProfileDir, saveSnapshot, saveScreenshot, DEFAULT_VIEWPORT } from '../store.js';
+import { saveSnapshot, saveScreenshot } from '../store.js';
 import { waitForLoginComplete } from '../core/heuristics.js';
 import { createSnapshot, normalizePlaywrightState } from '../core/snapshot.js';
+import { waitForNetworkIdle } from '../core/lifecycle.js';
+import { launchContext } from './browser.js';
 
 export async function capture(url, { profile, out, waitMinutes, targetPattern }) {
-  const { chromium } = await import('playwright');
-  const userDataDir = await ensureProfileDir(profile);
-
-  console.log('[sessionsnap] Launching browser (Playwright)...');
-  const context = await chromium.launchPersistentContext(userDataDir, {
-    headless: false,
-    viewport: DEFAULT_VIEWPORT,
-    args: [`--window-size=${DEFAULT_VIEWPORT.width},${DEFAULT_VIEWPORT.height}`],
-  });
-
-  const page = context.pages()[0] ?? await context.newPage();
+  const { context, page } = await launchContext(profile);
 
   console.log(`[sessionsnap] Navigating to: ${url}`);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -30,11 +22,9 @@ export async function capture(url, { profile, out, waitMinutes, targetPattern })
     console.log('[sessionsnap] Login detected! Capturing session...');
   }
 
-  // Wait for all network requests to settle, then screenshot
-  await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
+  await waitForNetworkIdle(page, 'playwright');
   await saveScreenshot(page, profile, 'capture');
 
-  // Export storageState
   const storageState = await context.storageState();
   const { cookies, origins } = normalizePlaywrightState(storageState);
   const finalUrl = page.url();

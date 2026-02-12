@@ -1,6 +1,6 @@
 import { ensureProfileDir, saveSnapshot, saveScreenshot, DEFAULT_VIEWPORT } from '../store.js';
 import { waitForLoginComplete } from '../core/heuristics.js';
-import { createSnapshot, normalizePuppeteerCookies } from '../core/snapshot.js';
+import { createSnapshot, collectPuppeteerState } from '../core/snapshot.js';
 import { getChromeExecutable } from './browser.js';
 
 export async function capture(url, { profile, out, waitMinutes, targetPattern }) {
@@ -53,12 +53,8 @@ export async function capture(url, { profile, out, waitMinutes, targetPattern })
   await page.waitForNetworkIdle({ idleTime: 1000, timeout: 15000 }).catch(() => {});
   await saveScreenshot(page, profile, 'capture');
 
-  // Capture cookies via CDP
-  const client = await page.createCDPSession();
-  const { cookies: cdpCookies } = await client.send('Network.getAllCookies');
-  await client.detach();
-
-  const cookies = normalizePuppeteerCookies(cdpCookies);
+  // Capture cookies + localStorage
+  const { cookies, origins } = await collectPuppeteerState(page);
   const finalUrl = page.url();
 
   const snapshot = createSnapshot({
@@ -67,7 +63,7 @@ export async function capture(url, { profile, out, waitMinutes, targetPattern })
     startUrl: url,
     finalUrl,
     cookies,
-    origins: [],
+    origins,
   });
 
   const filePath = await saveSnapshot(profile, snapshot);

@@ -254,6 +254,58 @@ const OVERLAY_SCRIPT = `
   // We do NOT use stopPropagation here because capture-phase stopPropagation on a parent
   // would block events from reaching child elements (startBtn, stopBtn, nameInput, etc.).
 
+  // --- Viewport resize guard ---
+  // Puppeteer/Playwright with defaultViewport emulate the CSS viewport via CDP,
+  // so window.innerWidth/innerHeight may NOT change when the physical window is resized.
+  // We track BOTH inner (CSS viewport) and outer (physical window) dimensions.
+  var __ss_initial_innerW = window.innerWidth;
+  var __ss_initial_innerH = window.innerHeight;
+  var __ss_initial_outerW = window.outerWidth;
+  var __ss_initial_outerH = window.outerHeight;
+  var __ss_resize_warned = false;
+
+  function __ss_checkResize() {
+    if (__ss_resize_warned) return;
+    if (!window.__sessionsnap_recording_started) return;
+
+    var innerW = window.innerWidth;
+    var innerH = window.innerHeight;
+    var outerW = window.outerWidth;
+    var outerH = window.outerHeight;
+
+    var innerChanged = Math.abs(innerW - __ss_initial_innerW) > 10 || Math.abs(innerH - __ss_initial_innerH) > 10;
+    var outerChanged = Math.abs(outerW - __ss_initial_outerW) > 30 || Math.abs(outerH - __ss_initial_outerH) > 30;
+
+    if (!innerChanged && !outerChanged) return;
+
+    __ss_resize_warned = true;
+
+    var fromSize = __ss_initial_innerW + 'x' + __ss_initial_innerH;
+    var toSize = innerW + 'x' + innerH;
+    if (outerChanged && !innerChanged) {
+      fromSize = __ss_initial_outerW + 'x' + __ss_initial_outerH + ' (window)';
+      toSize = outerW + 'x' + outerH + ' (window)';
+    }
+
+    // Show warning banner
+    var banner = document.createElement('div');
+    banner.style.cssText = 'position:fixed;top:0;left:0;width:100%;z-index:2147483647;background:#DC2626;color:#fff;padding:14px 20px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;font-size:14px;font-weight:600;text-align:center;box-shadow:0 4px 12px rgba(0,0,0,0.3);';
+    banner.textContent = '⚠ Window resized (' + fromSize + ' → ' + toSize + ')! Recording cancelled.';
+    (document.body || document.documentElement).appendChild(banner);
+
+    // Signal Node.js to cancel recording
+    if (typeof window.__sessionsnap_resize_cancel === 'function') {
+      window.__sessionsnap_resize_cancel(fromSize, toSize);
+    }
+  }
+
+  // Listen for CSS viewport resize events
+  window.addEventListener('resize', __ss_checkResize);
+
+  // Poll for physical window (outerWidth/outerHeight) changes every 500ms
+  // This catches resizes that don't trigger the 'resize' event (emulated viewport)
+  var __ss_resizePoll = setInterval(__ss_checkResize, 500);
+
   // Auto-start if flag was set before overlay injection
   if (window.__sessionsnap_recording_started) {
     showRecordingUI();
@@ -916,29 +968,50 @@ export async function setupRecorder(page, runner, profileDir, options = {}) {
     }
   });
 
-  // 3. Expose recording state query (for new pages after navigation)
+  // 3. Expose resize cancel handler
+  let resizeCancelled = false;
+  await page.exposeFunction('__sessionsnap_resize_cancel', async (originalSize, newSize) => {
+    if (resizeCancelled) return;
+    resizeCancelled = true;
+    isRecording = false;
+
+    console.error(`\n[sessionsnap] ⚠ RECORDING CANCELLED — Window resized from ${originalSize} to ${newSize}`);
+    console.error(`[sessionsnap] Tests must be recorded at a fixed viewport to ensure reliable replay.`);
+    console.error(`[sessionsnap] Recorded ${actions.length} actions have been discarded.\n`);
+
+    // Clear actions file
+    try {
+      writeFileSync(currentFilePath, '[]', 'utf-8');
+    } catch { /* ignore */ }
+
+    if (stopResolve) {
+      stopResolve({ name: null, actions: [], filePath: currentFilePath, cancelled: true, reason: 'resize' });
+    }
+  });
+
+  // 4. Expose recording state query (for new pages after navigation)
   await page.exposeFunction('__sessionsnap_is_recording', () => {
     return isRecording;
   });
 
-  // 4. Build the inject script with auto-start and preset name settings
+  // 5. Build the inject script with auto-start and preset name settings
   const autoStartScript = `
     window.__sessionsnap_recording_started = ${autoStart ? 'true' : 'false'};
     window.__sessionsnap_preset_name = ${presetName ? JSON.stringify(presetName) : 'null'};
   `;
   const fullScript = autoStartScript + '\n' + FULL_INJECT_SCRIPT;
 
-  // 5. Register script for all future new-document events
+  // 6. Register script for all future new-document events
   if (runner === 'puppeteer') {
     await page.evaluateOnNewDocument(fullScript);
   } else {
     await page.context().addInitScript(fullScript);
   }
 
-  // 6. Inject into the current document right now
+  // 7. Inject into the current document right now
   await page.evaluate(fullScript).catch(() => {});
 
-  // 7. If autoStart, set recording active on Node.js side
+  // 8. If autoStart, set recording active on Node.js side
   if (autoStart) {
     isRecording = true;
     console.log('[sessionsnap] ▶ Recording started (auto-start).');

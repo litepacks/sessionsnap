@@ -1,5 +1,6 @@
-import { ensureProfileDir, loadSnapshot, saveScreenshot, DEFAULT_VIEWPORT, saveRecordingMetadata } from '../store.js';
+import { ensureProfileDir, loadSnapshot, saveSnapshot, saveScreenshot, DEFAULT_VIEWPORT, saveRecordingMetadata } from '../store.js';
 import { setupRecorder } from '../core/recorder.js';
+import { collectPuppeteerState, updateSnapshot } from '../core/snapshot.js';
 import { getChromeExecutable } from './browser.js';
 
 export async function record(url, { profile, recordName }) {
@@ -62,10 +63,35 @@ export async function record(url, { profile, recordName }) {
     console.log('[sessionsnap] Click "Start Recording" in the overlay to begin. Close browser when done.');
   }
 
-  // Wait for browser close
-  await new Promise((resolve) => {
-    browser.on('disconnected', resolve);
+  // Wait for either: browser close OR recording stop (including resize cancel)
+  const disconnectPromise = new Promise((resolve) => {
+    browser.on('disconnected', () => resolve({ disconnected: true }));
   });
 
-  console.log(`[sessionsnap] Recorded ${recorder.count} actions → ${recorder.filePath}`);
+  const result = await Promise.race([
+    recorder.waitForStop(),
+    disconnectPromise,
+  ]);
+
+  if (result?.cancelled && result?.reason === 'resize') {
+    console.error('[sessionsnap] Recording was cancelled due to window resize.');
+    console.error('[sessionsnap] Closing browser...');
+    try { await browser.close(); } catch { /* already closed */ }
+    process.exit(1);
+  }
+
+  // Update session snapshot (cookies + localStorage)
+  try {
+    const { cookies, origins } = await collectPuppeteerState(page);
+    const existing = await loadSnapshot(profile);
+    const updated = updateSnapshot(existing, { cookies, origins });
+    await saveSnapshot(profile, updated);
+    console.log('[sessionsnap] Session updated.');
+  } catch {
+    // Browser may be closed already
+  }
+
+  if (!result?.disconnected) {
+    console.log(`[sessionsnap] Recorded ${recorder.count} actions → ${recorder.filePath}`);
+  }
 }

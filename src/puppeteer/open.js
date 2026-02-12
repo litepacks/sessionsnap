@@ -1,5 +1,5 @@
 import { ensureProfileDir, loadSnapshot, saveSnapshot, saveScreenshot, DEFAULT_VIEWPORT } from '../store.js';
-import { normalizePuppeteerCookies, updateSnapshot } from '../core/snapshot.js';
+import { collectPuppeteerState, updateSnapshot, startPeriodicSnapshotSave } from '../core/snapshot.js';
 import { getChromeExecutable } from './browser.js';
 
 export async function open(url, { profile }) {
@@ -38,33 +38,38 @@ export async function open(url, { profile }) {
 
   console.log(`[sessionsnap] Navigating to: ${url}`);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  console.log('[sessionsnap] Browser is open. Session will be updated when you close it.');
+  console.log('[sessionsnap] Browser is open. Session will be updated periodically and on close.');
 
   // Wait for all network requests to settle, then screenshot
   await page.waitForNetworkIdle({ idleTime: 1000, timeout: 15000 }).catch(() => {});
   await saveScreenshot(page, profile, 'open');
+
+  // Start periodic snapshot save (cookies + localStorage) every 30s
+  const saver = startPeriodicSnapshotSave(
+    () => collectPuppeteerState(page),
+    profile,
+    loadSnapshot,
+    saveSnapshot,
+    30000,
+  );
 
   // Wait for browser close
   await new Promise((resolve) => {
     browser.on('disconnected', resolve);
   });
 
-  // Update session snapshot
+  // Stop periodic saver
+  saver.stop();
+
+  // Final save attempt (browser may already be closed)
   try {
+    const { cookies, origins } = await collectPuppeteerState(page);
     const existing = await loadSnapshot(profile);
-    let cookies = existing.cookies;
-    try {
-      const client = await page.createCDPSession();
-      const { cookies: cdpCookies } = await client.send('Network.getAllCookies');
-      await client.detach();
-      cookies = normalizePuppeteerCookies(cdpCookies);
-    } catch {
-      // Browser already closed
-    }
-    const updated = updateSnapshot(existing, { cookies });
+    const updated = updateSnapshot(existing, { cookies, origins });
     await saveSnapshot(profile, updated);
-    console.log('[sessionsnap] Session updated.');
-  } catch (err) {
-    console.log('[sessionsnap] Error updating session:', err.message);
+    console.log('[sessionsnap] Session updated (final save).');
+  } catch {
+    // Browser already closed — periodic saves have the latest state
+    console.log('[sessionsnap] Session was kept up-to-date via periodic saves.');
   }
 }

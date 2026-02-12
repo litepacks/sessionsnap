@@ -1,5 +1,6 @@
-import { ensureProfileDir, loadSnapshot, saveScreenshot, DEFAULT_VIEWPORT } from '../store.js';
+import { ensureProfileDir, loadSnapshot, saveSnapshot, saveScreenshot, DEFAULT_VIEWPORT } from '../store.js';
 import { replayActions } from '../core/replayer.js';
+import { collectPuppeteerState, updateSnapshot } from '../core/snapshot.js';
 import { getChromeExecutable } from './browser.js';
 
 export async function replay(actionsData, { profile, speed, headed, bail, visual }) {
@@ -64,6 +65,17 @@ export async function replay(actionsData, { profile, speed, headed, bail, visual
   // Screenshot after replay
   await page.waitForNetworkIdle({ idleTime: 1000, timeout: 10000 }).catch(() => {});
   await saveScreenshot(page, profile, 'replay');
+
+  // Update session snapshot (cookies + localStorage) after replay
+  try {
+    const { cookies, origins } = await collectPuppeteerState(page);
+    const existing = await loadSnapshot(profile);
+    const updated = updateSnapshot(existing, { cookies, origins });
+    await saveSnapshot(profile, updated);
+    console.log('[sessionsnap] Session updated after replay.');
+  } catch {
+    // Page may be closed
+  }
 
   console.log('[sessionsnap] Replay finished. Closing browser...');
   await browser.close();

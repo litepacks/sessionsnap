@@ -1,5 +1,5 @@
 import { ensureProfileDir, loadSnapshot, saveSnapshot, saveScreenshot, DEFAULT_VIEWPORT } from '../store.js';
-import { normalizePlaywrightState, updateSnapshot } from '../core/snapshot.js';
+import { collectPlaywrightState, updateSnapshot, startPeriodicSnapshotSave } from '../core/snapshot.js';
 
 export async function open(url, { profile }) {
   const { chromium } = await import('playwright');
@@ -19,34 +19,38 @@ export async function open(url, { profile }) {
 
   console.log(`[sessionsnap] Navigating to: ${url}`);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
-  console.log('[sessionsnap] Browser is open. Session will be updated when you close it.');
+  console.log('[sessionsnap] Browser is open. Session will be updated periodically and on close.');
 
   // Wait for all network requests to settle, then screenshot
   await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
   await saveScreenshot(page, profile, 'open');
+
+  // Start periodic snapshot save (cookies + localStorage) every 30s
+  const saver = startPeriodicSnapshotSave(
+    () => collectPlaywrightState(context),
+    profile,
+    loadSnapshot,
+    saveSnapshot,
+    30000,
+  );
 
   // Wait for context close
   await new Promise((resolve) => {
     context.on('close', resolve);
   });
 
-  // Update session snapshot
+  // Stop periodic saver
+  saver.stop();
+
+  // Final save attempt (context may already be closed)
   try {
+    const { cookies, origins } = await collectPlaywrightState(context);
     const existing = await loadSnapshot(profile);
-    let cookies = existing.cookies;
-    let origins = existing.origins;
-    try {
-      const storageState = await context.storageState();
-      const normalized = normalizePlaywrightState(storageState);
-      cookies = normalized.cookies;
-      origins = normalized.origins;
-    } catch {
-      // Context already closed
-    }
     const updated = updateSnapshot(existing, { cookies, origins });
     await saveSnapshot(profile, updated);
-    console.log('[sessionsnap] Session updated.');
-  } catch (err) {
-    console.log('[sessionsnap] Error updating session:', err.message);
+    console.log('[sessionsnap] Session updated (final save).');
+  } catch {
+    // Context already closed — periodic saves have the latest state
+    console.log('[sessionsnap] Session was kept up-to-date via periodic saves.');
   }
 }

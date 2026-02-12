@@ -1,5 +1,6 @@
-import { ensureProfileDir, loadSnapshot, saveScreenshot, DEFAULT_VIEWPORT, saveRecordingMetadata } from '../store.js';
+import { ensureProfileDir, loadSnapshot, saveSnapshot, saveScreenshot, DEFAULT_VIEWPORT, saveRecordingMetadata } from '../store.js';
 import { setupRecorder } from '../core/recorder.js';
+import { collectPlaywrightState, updateSnapshot } from '../core/snapshot.js';
 
 export async function record(url, { profile, recordName }) {
   const { chromium } = await import('playwright');
@@ -43,10 +44,35 @@ export async function record(url, { profile, recordName }) {
     console.log('[sessionsnap] Click "Start Recording" in the overlay to begin. Close browser when done.');
   }
 
-  // Wait for context close
-  await new Promise((resolve) => {
-    context.on('close', resolve);
+  // Wait for either: context close OR recording stop (including resize cancel)
+  const closePromise = new Promise((resolve) => {
+    context.on('close', () => resolve({ disconnected: true }));
   });
 
-  console.log(`[sessionsnap] Recorded ${recorder.count} actions → ${recorder.filePath}`);
+  const result = await Promise.race([
+    recorder.waitForStop(),
+    closePromise,
+  ]);
+
+  if (result?.cancelled && result?.reason === 'resize') {
+    console.error('[sessionsnap] Recording was cancelled due to window resize.');
+    console.error('[sessionsnap] Closing browser...');
+    try { await context.close(); } catch { /* already closed */ }
+    process.exit(1);
+  }
+
+  // Update session snapshot (cookies + localStorage)
+  try {
+    const { cookies, origins } = await collectPlaywrightState(context);
+    const existing = await loadSnapshot(profile);
+    const updated = updateSnapshot(existing, { cookies, origins });
+    await saveSnapshot(profile, updated);
+    console.log('[sessionsnap] Session updated.');
+  } catch {
+    // Context may be closed already
+  }
+
+  if (!result?.disconnected) {
+    console.log(`[sessionsnap] Recorded ${recorder.count} actions → ${recorder.filePath}`);
+  }
 }

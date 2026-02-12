@@ -11,7 +11,7 @@ Designed for test automation, internal tooling, and any workflow that requires p
 - **Human-in-the-loop** — You log in manually (CAPTCHA / 2FA friendly)
 - **Persistent profiles** — Sessions saved to disk and reusable across runs
 - **Auto-detect login completion** — URL and cookie heuristics, optional regex target
-- **Session auto-update** — Session snapshot is refreshed when the browser closes
+- **Session auto-update** — Cookies + localStorage saved periodically and after every command
 - **Automatic screenshots** — Captures a PNG after login, on session open, and on record
 - **Interactive recording** — On-page overlay UI with start/stop controls and named recordings
 - **Named recordings** — Save recordings with names, replay by name
@@ -136,6 +136,16 @@ The recorder captures 12 action types:
 | **navigation** | from/to URLs (SPA & traditional) | `page.goto(url)` |
 
 Noise reduction: hover debounced (150ms, interactive elements only), scroll debounced (400ms), mousemove throttled (~60fps), keydown only captures special keys and modifier combos.
+
+#### Viewport resize protection
+
+Recordings are tied to a specific viewport size (default 1440×900). If the browser window is resized during an active recording, the recording is **automatically cancelled** to prevent unreliable replay.
+
+- A red warning banner appears on the page
+- All recorded actions are discarded
+- The process exits with code `1`
+
+Both CSS viewport (`innerWidth`/`innerHeight`) and physical window (`outerWidth`/`outerHeight`) dimensions are monitored — this works correctly even when the viewport is emulated via CDP. Minor fluctuations (±10px viewport, ±30px window) are tolerated.
 
 Named recordings are tracked in `recordings.json` inside the profile directory:
 
@@ -389,11 +399,39 @@ sessionsnap clean --profile acme --force
       "sameSite": "Lax"
     }
   ],
-  "origins": []
+  "origins": [
+    {
+      "origin": "https://app.acmecorp.io",
+      "localStorage": [
+        { "name": "auth_token", "value": "eyJhbGci..." },
+        { "name": "user_prefs", "value": "{\"theme\":\"dark\"}" }
+      ]
+    }
+  ]
 }
 ```
 
-After using `open`, an `updatedAt` field is added to `meta`.
+After using `open`, `record`, or `replay`, an `updatedAt` field is added to `meta`.
+
+### Session freshness
+
+sessionsnap keeps your session data (`snapshot.json`) up-to-date across all commands:
+
+| Command | When snapshot is saved | What is saved |
+|---------|----------------------|---------------|
+| **capture** | After login detection | Cookies + localStorage |
+| **open** | Every 30s + on close | Cookies + localStorage |
+| **record** | When recording stops | Cookies + localStorage |
+| **replay** | After replay completes | Cookies + localStorage |
+
+**How it works:**
+
+- The real session lives in Chrome's `userDataDir` — Chrome manages cookies, localStorage, indexedDB, service workers, and cache automatically. Refresh tokens are handled natively by the browser.
+- `snapshot.json` is a periodic **mirror** of that state. The `open` command saves every 30 seconds while the browser is alive, so even if the final save fails (browser already closed), recent state is preserved.
+- For Puppeteer: cookies are extracted via CDP (`Network.getAllCookies`), localStorage via `page.evaluate()`.
+- For Playwright: `context.storageState()` provides both cookies and localStorage natively.
+
+> **Note:** `userDataDir` always reflects the latest state — even if `snapshot.json` is slightly stale, the next `open`/`record`/`replay` session will use the live `userDataDir` data. The `doctor` command verifies whether the session is still valid.
 
 ## CI Integration
 

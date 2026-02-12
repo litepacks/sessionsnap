@@ -166,7 +166,50 @@ export async function runDoctorChecks(page, runner, snapshot, opts = {}) {
     });
   }
 
-  // --- Check 5: Page Content (login form detection) ---
+  // --- Check 5: localStorage ---
+  const snapshotOrigins = snapshot.origins ?? [];
+  const snapshotLsCount = snapshotOrigins.reduce((sum, o) => sum + (o.localStorage?.length ?? 0), 0);
+
+  let currentLsCount = 0;
+  try {
+    currentLsCount = await page.evaluate(() => {
+      try { return localStorage.length; } catch { return 0; }
+    });
+  } catch { /* ignore */ }
+
+  if (snapshotLsCount === 0 && currentLsCount === 0) {
+    checks.push({
+      name: 'localStorage',
+      status: 'pass',
+      detail: `No localStorage entries (none in snapshot either)`,
+    });
+  } else if (snapshotLsCount === 0 && currentLsCount > 0) {
+    checks.push({
+      name: 'localStorage',
+      status: 'pass',
+      detail: `${currentLsCount} entries (snapshot had none — new data from session)`,
+    });
+  } else if (currentLsCount >= snapshotLsCount) {
+    checks.push({
+      name: 'localStorage',
+      status: 'pass',
+      detail: `${currentLsCount} entries (snapshot had ${snapshotLsCount})`,
+    });
+  } else if (currentLsCount > 0) {
+    checks.push({
+      name: 'localStorage',
+      status: 'warn',
+      detail: `${currentLsCount} entries (snapshot had ${snapshotLsCount} — some may be cleared)`,
+    });
+  } else {
+    checks.push({
+      name: 'localStorage',
+      status: 'fail',
+      detail: `No localStorage entries (snapshot had ${snapshotLsCount})`,
+    });
+  }
+
+  // --- Check 6: Page Content (login form detection) ---
   let hasLoginForm = false;
   try {
     hasLoginForm = await page.evaluate(() => {

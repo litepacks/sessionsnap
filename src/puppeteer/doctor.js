@@ -1,6 +1,6 @@
 import { ensureProfileDir, loadSnapshot, DEFAULT_VIEWPORT } from '../store.js';
 import { runDoctorChecks } from '../core/doctor.js';
-import { getChromeExecutable } from './browser.js';
+import { getChromeExecutable, getChromeArgs } from './browser.js';
 
 export async function doctor({ profile, url }) {
   const puppeteer = await import('puppeteer-core');
@@ -23,7 +23,7 @@ export async function doctor({ profile, url }) {
       executablePath,
       userDataDir,
       defaultViewport: DEFAULT_VIEWPORT,
-      args: [`--window-size=${DEFAULT_VIEWPORT.width},${DEFAULT_VIEWPORT.height}`],
+      args: getChromeArgs(DEFAULT_VIEWPORT),
     });
   } catch (err) {
     console.error(`[sessionsnap] Failed to launch browser: ${err.message}`);

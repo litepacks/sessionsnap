@@ -1,0 +1,26 @@
+# ---------------------------------------------------------
+# sessionsnap E2E Docker Compose
+#
+# Usage:
+#   docker compose -f e2e/docker-compose.yml up --build --abort-on-container-exit
+#
+# Or via npm:
+#   npm run test:e2e:docker
+# ---------------------------------------------------------
+
+services:
+  e2e:
+    build:
+      context: ..
+      dockerfile: e2e/Dockerfile
+    environment:
+      - CI=true
+      - CHROME_PATH=/usr/bin/chromium
+    # Required for Chromium to work in Docker
+    security_opt:
+      - seccomp=unconfined
+    # Limit resources
+    deploy:
+      resources:
+        limits:
+          memory: 2G

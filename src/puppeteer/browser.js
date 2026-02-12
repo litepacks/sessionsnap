@@ -114,3 +114,25 @@ export function getChromeExecutable() {
   }
   return path;
 }
+
+/**
+ * Build Chrome launch arguments.
+ * Adds --no-sandbox automatically in Docker/CI environments.
+ *
+ * @param {{ width: number, height: number }} viewport
+ * @returns {string[]}
+ */
+export function getChromeArgs(viewport) {
+  const args = [`--window-size=${viewport.width},${viewport.height}`];
+
+  // Detect Docker / CI and add --no-sandbox (required for headless Chrome in containers)
+  const inDocker = existsSync('/.dockerenv');
+  const inCI = !!process.env.CI;
+  const forceNoSandbox = !!process.env.SESSIONSNAP_NO_SANDBOX;
+
+  if (inDocker || inCI || forceNoSandbox) {
+    args.push('--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage');
+  }
+
+  return args;
+}

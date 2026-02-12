@@ -451,7 +451,7 @@ sessionsnap export \
 - `--out` writes to a `.enc` file (default: `<profile>.enc`)
 - `--stdout` outputs base64 to stdout (for storing as CI secret)
 
-The bundle includes: `snapshot.json` + `recordings.json` + all `actions-*.json` files.
+The bundle includes: `snapshot.json` + `recordings.json` + all `actions-*.json` files + **Chrome session files** (Cookies, Local Storage, Preferences).
 
 ### `import` — Decrypt and restore a session
 
@@ -478,16 +478,34 @@ The plaintext payload is a JSON bundle:
 
 ```json
 {
-  "version": 1,
+  "version": 2,
   "profile": "acme",
   "exportedAt": "2026-02-11T...",
   "snapshot": { "meta": {}, "cookies": [], "origins": [] },
   "recordings": { "checkout-flow": { "file": "actions-checkout_flow.json" } },
   "actions": {
     "actions-checkout_flow.json": [{ "type": "click", "..." : "..." }]
-  }
+  },
+  "sessionFiles": [
+    { "path": "Default/Cookies", "data": "<base64>" },
+    { "path": "Default/Local Storage/leveldb/000003.log", "data": "<base64>" },
+    { "path": "Local State", "data": "<base64>" }
+  ]
 }
 ```
+
+**Chrome session files** included in the bundle:
+
+| File | Content | Purpose |
+|------|---------|---------|
+| `Default/Cookies` | SQLite DB | HTTP cookies (session tokens, CSRF, auth) |
+| `Default/Local Storage/` | LevelDB | JWT tokens, auth state, user preferences |
+| `Default/Preferences` | JSON | Chrome profile settings |
+| `Default/Secure Preferences` | JSON | HMAC-signed preferences |
+| `Default/Network Persistent State` | JSON | HSTS pins, security policies |
+| `Local State` | JSON | OS keychain reference, encryption key |
+
+These files are typically **20-100 KB** total (compressed), making the bundle lightweight for CI secrets. On import, Chrome loads session data natively from these files — no cookie injection or localStorage hydration needed.
 
 ### Example: Local Export
 

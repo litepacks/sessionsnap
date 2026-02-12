@@ -438,7 +438,13 @@ program
         process.exit(1);
       }
 
-      console.log(`[sessionsnap] Exporting profile "${opts.profile}"...`);
+      // When --stdout is used, redirect all status logs to stderr
+      // so stdout contains ONLY the base64 data (safe for piping)
+      const log = opts.stdout ? console.error : console.log;
+      const origLog = console.log;
+      if (opts.stdout) console.log = console.error;
+
+      log(`[sessionsnap] Exporting profile "${opts.profile}"...`);
       const bundle = await exportBundle(opts.profile);
       const plaintext = JSON.stringify(bundle);
       const encrypted = encrypt(plaintext, passphrase);
@@ -447,14 +453,15 @@ program
       const recordingCount = Object.keys(bundle.recordings).length;
 
       if (opts.stdout) {
-        // Output base64 to stdout (no extra logging to stdout)
+        console.log = origLog; // Restore before writing to stdout
+        // Output base64 to stdout (clean, no extra text)
         process.stdout.write(encrypted.toString('base64'));
       } else {
+        log(`[sessionsnap] Exported: ${resolve(opts.out || `${opts.profile}.enc`)}`);
+        log(`[sessionsnap]   Snapshot: ✓  Recordings: ${recordingCount}  Action files: ${actionCount}`);
+        log(`[sessionsnap]   Size: ${(encrypted.length / 1024).toFixed(1)} KB (encrypted)`);
         const outPath = resolve(opts.out || `${opts.profile}.enc`);
         await writeFile(outPath, encrypted);
-        console.log(`[sessionsnap] Exported: ${outPath}`);
-        console.log(`[sessionsnap]   Snapshot: ✓  Recordings: ${recordingCount}  Action files: ${actionCount}`);
-        console.log(`[sessionsnap]   Size: ${(encrypted.length / 1024).toFixed(1)} KB (encrypted)`);
       }
     } catch (err) {
       console.error(`[sessionsnap] Error: ${err.message}`);

@@ -41,12 +41,12 @@ program
 program
   .command('open <url>')
   .description('Open a URL using a previously captured session profile')
-  .option('--runner <runner>', 'Browser runner: puppeteer or playwright', 'puppeteer')
+  .option('--runner <runner>', 'Browser runner: puppeteer or playwright (auto-detected from profile)')
   .requiredOption('--profile <name>', 'Profile name to load')
   .action(async (url, opts) => {
-    validateRunner(opts.runner);
     try {
-      if (opts.runner === 'puppeteer') {
+      const runner = await resolveRunner(opts.profile, opts.runner);
+      if (runner === 'puppeteer') {
         const { open } = await import('../src/puppeteer/open.js');
         await open(url, { profile: opts.profile });
       } else {
@@ -62,13 +62,13 @@ program
 program
   .command('record <url>')
   .description('Record user actions on an existing session profile (start/stop via on-page overlay)')
-  .option('--runner <runner>', 'Browser runner: puppeteer or playwright', 'puppeteer')
+  .option('--runner <runner>', 'Browser runner: puppeteer or playwright (auto-detected from profile)')
   .requiredOption('--profile <name>', 'Profile name to load')
   .option('--name <recordingName>', 'Pre-set recording name (auto-starts recording)')
   .action(async (url, opts) => {
-    validateRunner(opts.runner);
     try {
-      if (opts.runner === 'puppeteer') {
+      const runner = await resolveRunner(opts.profile, opts.runner);
+      if (runner === 'puppeteer') {
         const { record } = await import('../src/puppeteer/record.js');
         await record(url, { profile: opts.profile, recordName: opts.name });
       } else {
@@ -359,15 +359,15 @@ program
 program
   .command('doctor')
   .description('Check if a saved session is still valid (login not expired)')
-  .option('--runner <runner>', 'Browser runner: puppeteer or playwright', 'puppeteer')
+  .option('--runner <runner>', 'Browser runner: puppeteer or playwright (auto-detected from profile)')
   .requiredOption('--profile <name>', 'Profile name to check')
   .option('--url <url>', 'Custom URL to check (defaults to profile finalUrl)')
   .option('--json', 'Output as JSON')
   .action(async (opts) => {
-    validateRunner(opts.runner);
     try {
+      const runner = await resolveRunner(opts.profile, opts.runner);
       let result;
-      if (opts.runner === 'puppeteer') {
+      if (runner === 'puppeteer') {
         const { doctor } = await import('../src/puppeteer/doctor.js');
         result = await doctor({ profile: opts.profile, url: opts.url });
       } else {
@@ -522,7 +522,7 @@ program
 program
   .command('replay')
   .description('Replay previously recorded actions on a saved session')
-  .option('--runner <runner>', 'Browser runner: puppeteer or playwright', 'puppeteer')
+  .option('--runner <runner>', 'Browser runner: puppeteer or playwright (auto-detected from profile)')
   .requiredOption('--profile <name>', 'Profile name to load')
   .option('--name <recordingName>', 'Recording name to replay (from recordings.json)')
   .option('--file <name>', 'Specific actions JSON file to replay (defaults to latest)')
@@ -531,14 +531,13 @@ program
   .option('--bail', 'Stop replay immediately on first failure (fail fast)')
   .option('--visual', 'Show a visual mouse cursor during replay')
   .action(async (opts) => {
-    validateRunner(opts.runner);
     try {
+      const runner = await resolveRunner(opts.profile, opts.runner);
+
       let actions;
       if (opts.name) {
-        // Load by recording name
         actions = await loadRecordingByName(opts.profile, opts.name);
       } else {
-        // Load by file or latest
         actions = await loadActions(opts.profile, opts.file);
       }
       console.log(`[sessionsnap] Loaded ${actions.length} actions.`);
@@ -551,7 +550,7 @@ program
         visual: opts.visual || false,
       };
 
-      if (opts.runner === 'puppeteer') {
+      if (runner === 'puppeteer') {
         const { replay } = await import('../src/puppeteer/replay.js');
         await replay(actions, replayOpts);
       } else {
@@ -569,6 +568,45 @@ function validateRunner(runner) {
     console.error(`[sessionsnap] Invalid runner: "${runner}". Use puppeteer or playwright.`);
     process.exit(1);
   }
+}
+
+/**
+ * Resolve runner for commands that operate on existing profiles.
+ * - If --runner is not given, auto-detect from snapshot.meta.runner (defaults to puppeteer).
+ * - If --runner is given but differs from the captured runner, show a warning.
+ *
+ * @param {string} profile
+ * @param {string|undefined} explicitRunner - The --runner value (undefined if not passed)
+ * @returns {Promise<string>} resolved runner name
+ */
+async function resolveRunner(profile, explicitRunner) {
+  let snapshotRunner = null;
+  try {
+    const snap = await loadSnapshot(profile);
+    snapshotRunner = snap.meta?.runner || null;
+  } catch {
+    // Snapshot not found — can't auto-detect
+  }
+
+  if (!explicitRunner) {
+    // Auto-detect from snapshot
+    const runner = snapshotRunner || 'puppeteer';
+    if (snapshotRunner) {
+      console.log(`[sessionsnap] Auto-detected runner: ${runner} (from snapshot)`);
+    }
+    return runner;
+  }
+
+  validateRunner(explicitRunner);
+
+  if (snapshotRunner && explicitRunner !== snapshotRunner) {
+    console.warn(
+      `\x1b[33m[sessionsnap] Warning: This profile was captured with "${snapshotRunner}" but you are using "${explicitRunner}".` +
+      `\n             Session data (userDataDir) may not be compatible across runners.\x1b[0m`
+    );
+  }
+
+  return explicitRunner;
 }
 
 program.parse();

@@ -1,5 +1,6 @@
 import { loadSnapshot, saveScreenshot, saveRecordingMetadata } from '../store.js';
 import { setupRecorder } from '../core/recorder.js';
+import { injectToolbar } from '../core/toolbar.js';
 import { collectPuppeteerState } from '../core/snapshot.js';
 import { onTabClose, updateAndSaveSnapshot, waitForNetworkIdle } from '../core/lifecycle.js';
 import { launchBrowser } from './browser.js';
@@ -9,6 +10,9 @@ export async function record(url, { profile, recordName }) {
   await loadSnapshot(profile);
 
   const { browser, page, userDataDir } = await launchBrowser(profile);
+
+  // Inject QA toolbar (screenshot + annotation) before recorder
+  await injectToolbar(page, 'puppeteer', profile);
 
   const onStop = async (name, actions, filePath) => {
     const fileName = filePath.split('/').pop();

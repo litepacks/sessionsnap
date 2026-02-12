@@ -1,5 +1,6 @@
 import { loadSnapshot, saveScreenshot, saveRecordingMetadata } from '../store.js';
 import { setupRecorder } from '../core/recorder.js';
+import { injectToolbar } from '../core/toolbar.js';
 import { collectPlaywrightState } from '../core/snapshot.js';
 import { onTabClose, updateAndSaveSnapshot, waitForNetworkIdle } from '../core/lifecycle.js';
 import { launchContext } from './browser.js';
@@ -9,6 +10,9 @@ export async function record(url, { profile, recordName }) {
   await loadSnapshot(profile);
 
   const { context, page, userDataDir } = await launchContext(profile);
+
+  // Inject QA toolbar (screenshot + annotation) before recorder
+  await injectToolbar(page, 'playwright', profile);
 
   const onStop = async (name, actions, filePath) => {
     const fileName = filePath.split('/').pop();

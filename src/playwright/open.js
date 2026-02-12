@@ -1,6 +1,7 @@
 import { loadSnapshot, saveSnapshot, saveScreenshot } from '../store.js';
 import { collectPlaywrightState, startPeriodicSnapshotSave } from '../core/snapshot.js';
 import { onTabClose, updateAndSaveSnapshot, waitForNetworkIdle } from '../core/lifecycle.js';
+import { injectToolbar } from '../core/toolbar.js';
 import { launchContext } from './browser.js';
 
 export async function open(url, { profile }) {
@@ -8,6 +9,9 @@ export async function open(url, { profile }) {
   await loadSnapshot(profile);
 
   const { context, page } = await launchContext(profile);
+
+  // Inject QA toolbar (screenshot + annotation)
+  await injectToolbar(page, 'playwright', profile);
 
   console.log(`[sessionsnap] Navigating to: ${url}`);
   await page.goto(url, { waitUntil: 'domcontentloaded' });

@@ -3,7 +3,7 @@
 import { Command } from 'commander';
 import { readdir, readFile, writeFile, access } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { getProfileDir, loadSnapshot, loadActions, listProfiles, listActionFiles, deleteProfile, loadRecordingByName, listNamedRecordings } from '../src/store.js';
+import { getProfileDir, loadSnapshot, loadActions, listProfiles, listActionFiles, deleteProfile, loadRecordingByName, listNamedRecordings, loadAnnotations } from '../src/store.js';
 import { encrypt, decrypt } from '../src/core/cipher.js';
 import { exportBundle, importBundle } from '../src/core/bundle.js';
 
@@ -309,6 +309,67 @@ program
     } catch {
       console.log(`Screenshots:  (directory not found)`);
       console.log(`Recordings:   (directory not found)`);
+    }
+
+    // Annotations
+    try {
+      const annotations = await loadAnnotations(opts.profile);
+      if (annotations.length > 0) {
+        console.log(`Annotations:  ${annotations.length}`);
+        for (const ann of annotations) {
+          const preview = ann.text.length > 60 ? ann.text.slice(0, 60) + '...' : ann.text;
+          console.log(`  - [${ann.id}] "${preview}" (${ann.url})`);
+        }
+      } else {
+        console.log(`Annotations:  (none)`);
+      }
+    } catch {
+      console.log(`Annotations:  (none)`);
+    }
+  });
+
+program
+  .command('annotations')
+  .description('List all annotations for a profile')
+  .requiredOption('--profile <name>', 'Profile name')
+  .option('--json', 'Output as JSON')
+  .action(async (opts) => {
+    const c = {
+      bold:    (s) => `\x1b[1m${s}\x1b[0m`,
+      green:   (s) => `\x1b[32m${s}\x1b[0m`,
+      cyan:    (s) => `\x1b[36m${s}\x1b[0m`,
+      yellow:  (s) => `\x1b[33m${s}\x1b[0m`,
+      magenta: (s) => `\x1b[35m${s}\x1b[0m`,
+      dim:     (s) => `\x1b[2m${s}\x1b[0m`,
+      red:     (s) => `\x1b[31m${s}\x1b[0m`,
+    };
+
+    const annotations = await loadAnnotations(opts.profile);
+
+    if (annotations.length === 0) {
+      console.log(`[sessionsnap] No annotations found for profile "${opts.profile}".`);
+      return;
+    }
+
+    if (opts.json) {
+      console.log(JSON.stringify(annotations, null, 2));
+      return;
+    }
+
+    console.log(`\n${c.bold(`[sessionsnap] ${annotations.length} annotation(s) for profile "${opts.profile}":`)}\n`);
+    for (let i = 0; i < annotations.length; i++) {
+      const ann = annotations[i];
+      const num = c.dim(`${i + 1}.`);
+      const text = ann.text.length > 80 ? ann.text.slice(0, 80) + '...' : ann.text;
+      const relDate = ann.timestamp ? timeSince(ann.timestamp) : '';
+      const coords = c.dim(`(${ann.x}, ${ann.y})`);
+      const selector = ann.selector ? c.dim(ann.selector) : '';
+      const screenshot = ann.screenshotFile ? c.green(`📸 ${ann.screenshotFile}`) : '';
+
+      console.log(`  ${num} ${c.bold(c.magenta(`📌 "${text}"`))}  ${c.yellow(`(${relDate})`)}`);
+      console.log(`     ${c.cyan(ann.url)}  ${coords}  ${selector}`);
+      if (screenshot) console.log(`     ${screenshot}`);
+      console.log();
     }
   });
 

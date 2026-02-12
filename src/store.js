@@ -194,3 +194,44 @@ export async function listNamedRecordings(profile) {
   }
   return result.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
 }
+
+// --- Annotations ---
+
+export function getAnnotationsPath(profile) {
+  return join(getProfileDir(profile), 'annotations.json');
+}
+
+export async function loadAnnotations(profile) {
+  const filePath = getAnnotationsPath(profile);
+  try {
+    await access(filePath);
+    const raw = await readFile(filePath, 'utf-8');
+    return JSON.parse(raw);
+  } catch {
+    return [];
+  }
+}
+
+export async function saveAnnotation(profile, annotation) {
+  await ensureProfileDir(profile);
+  const filePath = getAnnotationsPath(profile);
+  const existing = await loadAnnotations(profile);
+  // Update if same id exists, otherwise append
+  const idx = existing.findIndex((a) => a.id === annotation.id);
+  if (idx >= 0) {
+    existing[idx] = annotation;
+  } else {
+    existing.push(annotation);
+  }
+  await writeFile(filePath, JSON.stringify(existing, null, 2), 'utf-8');
+  return filePath;
+}
+
+export async function deleteAnnotation(profile, id) {
+  await ensureProfileDir(profile);
+  const filePath = getAnnotationsPath(profile);
+  const existing = await loadAnnotations(profile);
+  const filtered = existing.filter((a) => a.id !== id);
+  await writeFile(filePath, JSON.stringify(filtered, null, 2), 'utf-8');
+  return filePath;
+}

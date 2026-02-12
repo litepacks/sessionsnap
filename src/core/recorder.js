@@ -17,6 +17,7 @@
 import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
+import { TOOLBAR_SCRIPT } from './toolbar.js';
 
 // Load the UMD bundle of css-selector-generator to inject into pages.
 // createRequire uses the "require" condition in package.json exports,
@@ -26,307 +27,285 @@ const cssSelectorGeneratorPath = require.resolve('css-selector-generator');
 const CSS_SELECTOR_GENERATOR_LIB = readFileSync(cssSelectorGeneratorPath, 'utf-8');
 
 // ---------------------------------------------------------------------------
-// OVERLAY UI — injected HTML/CSS/JS for start/stop recording controls
+// RECORDING CONTROLS — appended to the shared QA toolbar slot
 // ---------------------------------------------------------------------------
-const OVERLAY_SCRIPT = `
+const RECORDING_CONTROLS_SCRIPT = `
 (function() {
-  if (document.getElementById('__sessionsnap_overlay')) return;
+  if (document.getElementById('__sessionsnap_start_btn')) return;
 
-  function __sessionsnap_initOverlay() {
-  if (document.getElementById('__sessionsnap_overlay')) return;
+  function __sessionsnap_initRecControls() {
+    if (document.getElementById('__sessionsnap_start_btn')) return;
 
-  // Create overlay container
-  var overlay = document.createElement('div');
-  overlay.id = '__sessionsnap_overlay';
-  overlay.style.cssText = 'position:fixed;top:12px;right:12px;z-index:2147483647;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;font-size:13px;user-select:none;';
-
-  // --- Idle state: Start button ---
-  var startBtn = document.createElement('button');
-  startBtn.id = '__sessionsnap_start_btn';
-  startBtn.textContent = '⏺ Start Recording';
-  startBtn.style.cssText = 'display:inline-flex;align-items:center;gap:6px;padding:8px 16px;background:#10B981;color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,0.2);transition:background 0.2s;';
-  startBtn.onmouseenter = function() { startBtn.style.background = '#059669'; };
-  startBtn.onmouseleave = function() { startBtn.style.background = '#10B981'; };
-
-  // --- Recording state: Stop button + timer ---
-  var recPanel = document.createElement('div');
-  recPanel.id = '__sessionsnap_rec_panel';
-  recPanel.style.cssText = 'display:none;align-items:center;gap:8px;padding:8px 14px;background:#1F2937;color:#fff;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.3);';
-
-  var dot = document.createElement('span');
-  dot.style.cssText = 'width:10px;height:10px;border-radius:50%;background:#EF4444;animation:__ss_blink 1s infinite;';
-  recPanel.appendChild(dot);
-
-  var timerSpan = document.createElement('span');
-  timerSpan.id = '__sessionsnap_timer';
-  timerSpan.textContent = '00:00';
-  timerSpan.style.cssText = 'font-variant-numeric:tabular-nums;min-width:40px;';
-  recPanel.appendChild(timerSpan);
-
-  var countSpan = document.createElement('span');
-  countSpan.id = '__sessionsnap_action_count';
-  countSpan.textContent = '0 actions';
-  countSpan.style.cssText = 'color:#9CA3AF;font-size:12px;margin-left:4px;';
-  recPanel.appendChild(countSpan);
-
-  var stopBtn = document.createElement('button');
-  stopBtn.textContent = '⏹ Stop';
-  stopBtn.style.cssText = 'padding:4px 12px;background:#EF4444;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;margin-left:6px;transition:background 0.2s;';
-  stopBtn.onmouseenter = function() { stopBtn.style.background = '#DC2626'; };
-  stopBtn.onmouseleave = function() { stopBtn.style.background = '#EF4444'; };
-  recPanel.appendChild(stopBtn);
-
-  overlay.appendChild(startBtn);
-  overlay.appendChild(recPanel);
-
-  // --- Name dialog (modal) ---
-  var modalBg = document.createElement('div');
-  modalBg.id = '__sessionsnap_name_modal';
-  modalBg.style.cssText = 'display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);z-index:2147483647;align-items:center;justify-content:center;';
-
-  var modal = document.createElement('div');
-  modal.style.cssText = 'background:#fff;border-radius:12px;padding:24px;box-shadow:0 8px 32px rgba(0,0,0,0.3);min-width:340px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;';
-
-  var title = document.createElement('div');
-  title.textContent = 'Save Recording';
-  title.style.cssText = 'font-size:16px;font-weight:700;color:#111;margin-bottom:12px;';
-  modal.appendChild(title);
-
-  var label = document.createElement('label');
-  label.textContent = 'Recording name:';
-  label.style.cssText = 'display:block;font-size:13px;color:#374151;margin-bottom:6px;';
-  modal.appendChild(label);
-
-  var nameInput = document.createElement('input');
-  nameInput.id = '__sessionsnap_name_input';
-  nameInput.type = 'text';
-  nameInput.placeholder = 'e.g. login-flow';
-  nameInput.style.cssText = 'width:100%;padding:8px 12px;border:1px solid #D1D5DB;border-radius:6px;font-size:14px;box-sizing:border-box;outline:none;';
-  nameInput.onfocus = function() { nameInput.style.borderColor = '#6366F1'; };
-  nameInput.onblur = function() { nameInput.style.borderColor = '#D1D5DB'; };
-  modal.appendChild(nameInput);
-
-  var btnRow = document.createElement('div');
-  btnRow.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:16px;';
-
-  var cancelBtn = document.createElement('button');
-  cancelBtn.textContent = 'Cancel';
-  cancelBtn.style.cssText = 'padding:8px 16px;background:#F3F4F6;color:#374151;border:none;border-radius:6px;cursor:pointer;font-size:13px;font-weight:500;';
-  btnRow.appendChild(cancelBtn);
-
-  var saveBtn = document.createElement('button');
-  saveBtn.textContent = 'Save';
-  saveBtn.style.cssText = 'padding:8px 16px;background:#6366F1;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600;';
-  btnRow.appendChild(saveBtn);
-
-  modal.appendChild(btnRow);
-  modalBg.appendChild(modal);
-
-  // Add blink animation
-  var style = document.createElement('style');
-  style.textContent = '@keyframes __ss_blink { 0%,100% { opacity:1 } 50% { opacity:0.3 } }';
-  (document.head || document.documentElement).appendChild(style);
-
-  // State
-  var recordingStartTime = 0;
-  var timerInterval = null;
-  var actionCount = 0;
-
-  function formatTime(ms) {
-    var s = Math.floor(ms / 1000);
-    var m = Math.floor(s / 60);
-    s = s % 60;
-    return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
-  }
-
-  function updateTimer() {
-    var elapsed = Date.now() - recordingStartTime;
-    timerSpan.textContent = formatTime(elapsed);
-  }
-
-  function showRecordingUI() {
-    startBtn.style.display = 'none';
-    recPanel.style.display = 'flex';
-    recordingStartTime = Date.now();
-    timerInterval = setInterval(updateTimer, 1000);
-  }
-
-  function showIdleUI() {
-    recPanel.style.display = 'none';
-    startBtn.style.display = 'inline-flex';
-    if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
-  }
-
-  function showSavedUI() {
-    recPanel.style.display = 'none';
-    startBtn.style.display = 'none';
-    // Show a brief "Saved!" message
-    var saved = document.createElement('div');
-    saved.textContent = '✅ Recording saved!';
-    saved.style.cssText = 'padding:8px 16px;background:#10B981;color:#fff;border-radius:8px;font-size:13px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,0.2);';
-    overlay.appendChild(saved);
-    setTimeout(function() {
-      saved.remove();
-      showIdleUI();
-    }, 2000);
-  }
-
-  // Increment action counter (called from recorder send())
-  window.__sessionsnap_overlay_increment = function() {
-    actionCount++;
-    var el = document.getElementById('__sessionsnap_action_count');
-    if (el) el.textContent = actionCount + ' action' + (actionCount !== 1 ? 's' : '');
-  };
-
-  // Start button click
-  startBtn.addEventListener('click', function(e) {
-    e.stopPropagation();
-    e.preventDefault();
-    showRecordingUI();
-    window.__sessionsnap_recording_started = true;
-    // Signal Node.js
-    if (typeof window.__sessionsnap_start_recording === 'function') {
-      window.__sessionsnap_start_recording();
+    // Find the toolbar slot (created by toolbar.js)
+    var slot = document.getElementById('__sessionsnap_toolbar_slot');
+    if (!slot) {
+      // Fallback: create standalone container if toolbar not injected yet
+      slot = document.createElement('div');
+      slot.id = '__sessionsnap_toolbar_slot';
+      slot.style.cssText = 'position:fixed;top:12px;right:12px;z-index:2147483647;display:flex;align-items:center;gap:6px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;font-size:13px;user-select:none;';
+      document.body.appendChild(slot);
     }
-  });
 
-  // Stop button click
-  stopBtn.addEventListener('click', function(e) {
-    e.stopPropagation();
-    e.preventDefault();
-    window.__sessionsnap_recording_started = false;
-    if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+    // --- Separator ---
+    var sep = document.createElement('div');
+    sep.style.cssText = 'width:1px;height:24px;background:#374151;margin:0 2px;';
+    slot.appendChild(sep);
 
-    // Check if name was pre-set
-    if (window.__sessionsnap_preset_name) {
-      // Auto-save with preset name
+    // --- Idle state: Start button ---
+    var startBtn = document.createElement('button');
+    startBtn.id = '__sessionsnap_start_btn';
+    startBtn.textContent = '\\u23FA Start Recording';
+    startBtn.style.cssText = 'display:inline-flex;align-items:center;gap:6px;padding:8px 16px;background:#10B981;color:#fff;border:none;border-radius:8px;cursor:pointer;font-size:13px;font-weight:600;box-shadow:0 2px 8px rgba(0,0,0,0.2);transition:background 0.2s;';
+    startBtn.onmouseenter = function() { startBtn.style.background = '#059669'; };
+    startBtn.onmouseleave = function() { startBtn.style.background = '#10B981'; };
+
+    // --- Recording state: Stop button + timer ---
+    var recPanel = document.createElement('div');
+    recPanel.id = '__sessionsnap_rec_panel';
+    recPanel.style.cssText = 'display:none;align-items:center;gap:8px;padding:8px 14px;background:#1F2937;color:#fff;border-radius:8px;box-shadow:0 2px 8px rgba(0,0,0,0.3);';
+
+    var dot = document.createElement('span');
+    dot.style.cssText = 'width:10px;height:10px;border-radius:50%;background:#EF4444;animation:__ss_blink 1s infinite;';
+    recPanel.appendChild(dot);
+
+    var timerSpan = document.createElement('span');
+    timerSpan.id = '__sessionsnap_timer';
+    timerSpan.textContent = '00:00';
+    timerSpan.style.cssText = 'font-variant-numeric:tabular-nums;min-width:40px;';
+    recPanel.appendChild(timerSpan);
+
+    var countSpan = document.createElement('span');
+    countSpan.id = '__sessionsnap_action_count';
+    countSpan.textContent = '0 actions';
+    countSpan.style.cssText = 'color:#9CA3AF;font-size:12px;margin-left:4px;';
+    recPanel.appendChild(countSpan);
+
+    var stopBtn = document.createElement('button');
+    stopBtn.textContent = '\\u23F9 Stop';
+    stopBtn.style.cssText = 'padding:4px 12px;background:#EF4444;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:12px;font-weight:600;margin-left:6px;transition:background 0.2s;';
+    stopBtn.onmouseenter = function() { stopBtn.style.background = '#DC2626'; };
+    stopBtn.onmouseleave = function() { stopBtn.style.background = '#EF4444'; };
+    recPanel.appendChild(stopBtn);
+
+    slot.appendChild(startBtn);
+    slot.appendChild(recPanel);
+
+    // --- Name dialog (modal) ---
+    var modalBg = document.createElement('div');
+    modalBg.id = '__sessionsnap_name_modal';
+    modalBg.style.cssText = 'display:none;position:fixed;top:0;left:0;width:100%;height:100%;background:rgba(0,0,0,0.5);z-index:2147483647;align-items:center;justify-content:center;';
+
+    var modal = document.createElement('div');
+    modal.style.cssText = 'background:#fff;border-radius:12px;padding:24px;box-shadow:0 8px 32px rgba(0,0,0,0.3);min-width:340px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;';
+
+    var title = document.createElement('div');
+    title.textContent = 'Save Recording';
+    title.style.cssText = 'font-size:16px;font-weight:700;color:#111;margin-bottom:12px;';
+    modal.appendChild(title);
+
+    var label = document.createElement('label');
+    label.textContent = 'Recording name:';
+    label.style.cssText = 'display:block;font-size:13px;color:#374151;margin-bottom:6px;';
+    modal.appendChild(label);
+
+    var nameInput = document.createElement('input');
+    nameInput.id = '__sessionsnap_name_input';
+    nameInput.type = 'text';
+    nameInput.placeholder = 'e.g. login-flow';
+    nameInput.style.cssText = 'width:100%;padding:8px 12px;border:1px solid #D1D5DB;border-radius:6px;font-size:14px;box-sizing:border-box;outline:none;';
+    nameInput.onfocus = function() { nameInput.style.borderColor = '#6366F1'; };
+    nameInput.onblur = function() { nameInput.style.borderColor = '#D1D5DB'; };
+    modal.appendChild(nameInput);
+
+    var btnRow = document.createElement('div');
+    btnRow.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:16px;';
+
+    var cancelBtn = document.createElement('button');
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.style.cssText = 'padding:8px 16px;background:#F3F4F6;color:#374151;border:none;border-radius:6px;cursor:pointer;font-size:13px;font-weight:500;';
+    btnRow.appendChild(cancelBtn);
+
+    var saveBtn = document.createElement('button');
+    saveBtn.textContent = 'Save';
+    saveBtn.style.cssText = 'padding:8px 16px;background:#6366F1;color:#fff;border:none;border-radius:6px;cursor:pointer;font-size:13px;font-weight:600;';
+    btnRow.appendChild(saveBtn);
+
+    modal.appendChild(btnRow);
+    modalBg.appendChild(modal);
+
+    // State
+    var recordingStartTime = 0;
+    var timerInterval = null;
+    var actionCount = 0;
+
+    function formatTime(ms) {
+      var s = Math.floor(ms / 1000);
+      var m = Math.floor(s / 60);
+      s = s % 60;
+      return (m < 10 ? '0' : '') + m + ':' + (s < 10 ? '0' : '') + s;
+    }
+
+    function updateTimer() {
+      var elapsed = Date.now() - recordingStartTime;
+      timerSpan.textContent = formatTime(elapsed);
+    }
+
+    function showRecordingUI() {
+      startBtn.style.display = 'none';
+      recPanel.style.display = 'flex';
+      recordingStartTime = Date.now();
+      timerInterval = setInterval(updateTimer, 1000);
+    }
+
+    function showIdleUI() {
+      recPanel.style.display = 'none';
+      startBtn.style.display = 'inline-flex';
+      if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+    }
+
+    function showSavedUI() {
+      recPanel.style.display = 'none';
+      startBtn.style.display = 'none';
+      if (typeof window.__sessionsnap_showToast === 'function') {
+        window.__sessionsnap_showToast('\\u2705 Recording saved!', '#10B981');
+      }
+      setTimeout(showIdleUI, 2000);
+    }
+
+    // Increment action counter (called from recorder send())
+    window.__sessionsnap_overlay_increment = function() {
+      actionCount++;
+      var el = document.getElementById('__sessionsnap_action_count');
+      if (el) el.textContent = actionCount + ' action' + (actionCount !== 1 ? 's' : '');
+    };
+
+    // Start button click
+    startBtn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      e.preventDefault();
+      showRecordingUI();
+      window.__sessionsnap_recording_started = true;
+      if (typeof window.__sessionsnap_start_recording === 'function') {
+        window.__sessionsnap_start_recording();
+      }
+    });
+
+    // Stop button click
+    stopBtn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      e.preventDefault();
+      window.__sessionsnap_recording_started = false;
+      if (timerInterval) { clearInterval(timerInterval); timerInterval = null; }
+
+      if (window.__sessionsnap_preset_name) {
+        if (typeof window.__sessionsnap_stop_recording === 'function') {
+          window.__sessionsnap_stop_recording(window.__sessionsnap_preset_name);
+        }
+        showSavedUI();
+      } else {
+        modalBg.style.display = 'flex';
+        nameInput.value = '';
+        setTimeout(function() { nameInput.focus(); }, 100);
+      }
+    });
+
+    // Modal: Save
+    saveBtn.addEventListener('click', function(e) {
+      e.stopPropagation();
+      e.preventDefault();
+      var name = nameInput.value.trim();
+      if (!name) {
+        nameInput.style.borderColor = '#EF4444';
+        nameInput.focus();
+        return;
+      }
+      modalBg.style.display = 'none';
       if (typeof window.__sessionsnap_stop_recording === 'function') {
-        window.__sessionsnap_stop_recording(window.__sessionsnap_preset_name);
+        window.__sessionsnap_stop_recording(name);
       }
       showSavedUI();
-    } else {
-      // Show name dialog
-      modalBg.style.display = 'flex';
-      nameInput.value = '';
-      setTimeout(function() { nameInput.focus(); }, 100);
-    }
-  });
+    });
 
-  // Modal: Save
-  saveBtn.addEventListener('click', function(e) {
-    e.stopPropagation();
-    e.preventDefault();
-    var name = nameInput.value.trim();
-    if (!name) {
-      nameInput.style.borderColor = '#EF4444';
-      nameInput.focus();
-      return;
-    }
-    modalBg.style.display = 'none';
-    if (typeof window.__sessionsnap_stop_recording === 'function') {
-      window.__sessionsnap_stop_recording(name);
-    }
-    showSavedUI();
-  });
-
-  // Modal: Cancel (resume recording)
-  cancelBtn.addEventListener('click', function(e) {
-    e.stopPropagation();
-    e.preventDefault();
-    modalBg.style.display = 'none';
-    window.__sessionsnap_recording_started = true;
-    showRecordingUI();
-  });
-
-  // Enter key in name input
-  nameInput.addEventListener('keydown', function(e) {
-    if (e.key === 'Enter') {
+    // Modal: Cancel (resume recording)
+    cancelBtn.addEventListener('click', function(e) {
+      e.stopPropagation();
       e.preventDefault();
-      saveBtn.click();
+      modalBg.style.display = 'none';
+      window.__sessionsnap_recording_started = true;
+      showRecordingUI();
+    });
+
+    nameInput.addEventListener('keydown', function(e) {
+      e.stopPropagation();
+      if (e.key === 'Enter') { e.preventDefault(); saveBtn.click(); }
+      if (e.key === 'Escape') { e.preventDefault(); cancelBtn.click(); }
+    });
+
+    // --- Viewport resize guard ---
+    var __ss_initial_innerW = window.innerWidth;
+    var __ss_initial_innerH = window.innerHeight;
+    var __ss_initial_outerW = window.outerWidth;
+    var __ss_initial_outerH = window.outerHeight;
+    var __ss_resize_warned = false;
+
+    function __ss_checkResize() {
+      if (__ss_resize_warned) return;
+      if (!window.__sessionsnap_recording_started) return;
+
+      var innerW = window.innerWidth;
+      var innerH = window.innerHeight;
+      var outerW = window.outerWidth;
+      var outerH = window.outerHeight;
+
+      var innerChanged = Math.abs(innerW - __ss_initial_innerW) > 10 || Math.abs(innerH - __ss_initial_innerH) > 10;
+      var outerChanged = Math.abs(outerW - __ss_initial_outerW) > 30 || Math.abs(outerH - __ss_initial_outerH) > 30;
+
+      if (!innerChanged && !outerChanged) return;
+
+      __ss_resize_warned = true;
+
+      var fromSize = __ss_initial_innerW + 'x' + __ss_initial_innerH;
+      var toSize = innerW + 'x' + innerH;
+      if (outerChanged && !innerChanged) {
+        fromSize = __ss_initial_outerW + 'x' + __ss_initial_outerH + ' (window)';
+        toSize = outerW + 'x' + outerH + ' (window)';
+      }
+
+      var banner = document.createElement('div');
+      banner.style.cssText = 'position:fixed;top:0;left:0;width:100%;z-index:2147483647;background:#DC2626;color:#fff;padding:14px 20px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;font-size:14px;font-weight:600;text-align:center;box-shadow:0 4px 12px rgba(0,0,0,0.3);';
+      banner.textContent = '\\u26A0 Window resized (' + fromSize + ' \\u2192 ' + toSize + ')! Recording cancelled.';
+      (document.body || document.documentElement).appendChild(banner);
+
+      if (typeof window.__sessionsnap_resize_cancel === 'function') {
+        window.__sessionsnap_resize_cancel(fromSize, toSize);
+      }
     }
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      cancelBtn.click();
-    }
-  });
 
-  // NOTE: Overlay interactions are filtered out in the recorder via isOverlayEvent().
-  // We do NOT use stopPropagation here because capture-phase stopPropagation on a parent
-  // would block events from reaching child elements (startBtn, stopBtn, nameInput, etc.).
+    window.addEventListener('resize', __ss_checkResize);
+    var __ss_resizePoll = setInterval(__ss_checkResize, 500);
 
-  // --- Viewport resize guard ---
-  // Puppeteer/Playwright with defaultViewport emulate the CSS viewport via CDP,
-  // so window.innerWidth/innerHeight may NOT change when the physical window is resized.
-  // We track BOTH inner (CSS viewport) and outer (physical window) dimensions.
-  var __ss_initial_innerW = window.innerWidth;
-  var __ss_initial_innerH = window.innerHeight;
-  var __ss_initial_outerW = window.outerWidth;
-  var __ss_initial_outerH = window.outerHeight;
-  var __ss_resize_warned = false;
-
-  function __ss_checkResize() {
-    if (__ss_resize_warned) return;
-    if (!window.__sessionsnap_recording_started) return;
-
-    var innerW = window.innerWidth;
-    var innerH = window.innerHeight;
-    var outerW = window.outerWidth;
-    var outerH = window.outerHeight;
-
-    var innerChanged = Math.abs(innerW - __ss_initial_innerW) > 10 || Math.abs(innerH - __ss_initial_innerH) > 10;
-    var outerChanged = Math.abs(outerW - __ss_initial_outerW) > 30 || Math.abs(outerH - __ss_initial_outerH) > 30;
-
-    if (!innerChanged && !outerChanged) return;
-
-    __ss_resize_warned = true;
-
-    var fromSize = __ss_initial_innerW + 'x' + __ss_initial_innerH;
-    var toSize = innerW + 'x' + innerH;
-    if (outerChanged && !innerChanged) {
-      fromSize = __ss_initial_outerW + 'x' + __ss_initial_outerH + ' (window)';
-      toSize = outerW + 'x' + outerH + ' (window)';
+    // Auto-start if flag was set before controls injection
+    if (window.__sessionsnap_recording_started) {
+      showRecordingUI();
     }
 
-    // Show warning banner
-    var banner = document.createElement('div');
-    banner.style.cssText = 'position:fixed;top:0;left:0;width:100%;z-index:2147483647;background:#DC2626;color:#fff;padding:14px 20px;font-family:-apple-system,BlinkMacSystemFont,Segoe UI,Roboto,sans-serif;font-size:14px;font-weight:600;text-align:center;box-shadow:0 4px 12px rgba(0,0,0,0.3);';
-    banner.textContent = '⚠ Window resized (' + fromSize + ' → ' + toSize + ')! Recording cancelled.';
-    (document.body || document.documentElement).appendChild(banner);
+    document.body.appendChild(modalBg);
+  } // end __sessionsnap_initRecControls
 
-    // Signal Node.js to cancel recording
-    if (typeof window.__sessionsnap_resize_cancel === 'function') {
-      window.__sessionsnap_resize_cancel(fromSize, toSize);
-    }
-  }
-
-  // Listen for CSS viewport resize events
-  window.addEventListener('resize', __ss_checkResize);
-
-  // Poll for physical window (outerWidth/outerHeight) changes every 500ms
-  // This catches resizes that don't trigger the 'resize' event (emulated viewport)
-  var __ss_resizePoll = setInterval(__ss_checkResize, 500);
-
-  // Auto-start if flag was set before overlay injection
-  if (window.__sessionsnap_recording_started) {
-    showRecordingUI();
-  }
-
-  document.body.appendChild(overlay);
-  document.body.appendChild(modalBg);
-  } // end __sessionsnap_initOverlay
-
-  // Wait for DOM to be ready before appending overlay elements
-  if (document.body) {
-    __sessionsnap_initOverlay();
+  if (document.body && document.getElementById('__sessionsnap_toolbar')) {
+    __sessionsnap_initRecControls();
   } else {
-    document.addEventListener('DOMContentLoaded', __sessionsnap_initOverlay);
-    // Fallback: also check periodically in case DOMContentLoaded already fired
-    var __ss_poll = setInterval(function() {
+    // Retry until toolbar is available
+    var __ss_rc_poll = setInterval(function() {
       if (document.body) {
-        clearInterval(__ss_poll);
-        __sessionsnap_initOverlay();
+        __sessionsnap_initRecControls();
+        if (document.getElementById('__sessionsnap_start_btn')) {
+          clearInterval(__ss_rc_poll);
+        }
       }
     }, 50);
+    // Safety: stop polling after 5s
+    setTimeout(function() { clearInterval(__ss_rc_poll); }, 5000);
   }
 })();
 `;
@@ -458,11 +437,12 @@ const INJECTED_SCRIPT = `
     return el.tagName.toLowerCase();
   }
 
-  // Check if the event target is inside the sessionsnap overlay/modal
+  // Check if the event target is inside any sessionsnap UI element
   function isOverlayEvent(e) {
     var el = e.target;
     while (el) {
-      if (el.id === '__sessionsnap_overlay' || el.id === '__sessionsnap_name_modal') return true;
+      if (el.id && el.id.indexOf('__sessionsnap_') === 0) return true;
+      if (el.classList && el.classList.contains('__ss_pin')) return true;
       el = el.parentElement;
     }
     return false;
@@ -471,6 +451,8 @@ const INJECTED_SCRIPT = `
   function send(action) {
     // Only send if recording is active
     if (!window.__sessionsnap_recording_started) return;
+    // Skip during annotation mode (clicks/hovers are for placing notes)
+    if (window.__sessionsnap_annotate_mode) return;
 
     action.timestamp = Date.now();
     action.url = location.href;
@@ -813,8 +795,8 @@ const INJECTED_SCRIPT = `
 })();
 `;
 
-// Full script to inject: library + recorder + overlay
-const FULL_INJECT_SCRIPT = CSS_SELECTOR_GENERATOR_LIB + ';\n' + INJECTED_SCRIPT + '\n' + OVERLAY_SCRIPT;
+// Full script to inject: library + toolbar + recorder + recording controls
+const FULL_INJECT_SCRIPT = CSS_SELECTOR_GENERATOR_LIB + ';\n' + TOOLBAR_SCRIPT + '\n' + INJECTED_SCRIPT + '\n' + RECORDING_CONTROLS_SCRIPT;
 
 export function getInjectedScript() {
   return FULL_INJECT_SCRIPT;

@@ -1,10 +1,10 @@
 # sessionsnap
 
-> Authenticated browser sessions shouldn't require complex auth flows, token management, cookie injection hacks, or custom login scripts per site. Just open a browser, log in like a human, and let the tool save & reuse that session. That's it.
+> Log in once, reuse forever. Record, replay, annotate, and ship — all from the browser you already know.
 
-Capture and reuse authenticated browser sessions using **manual login**. Supports both Puppeteer and Playwright.
+Capture authenticated browser sessions with **manual login**, record user flows, annotate pages with notes, and replay everything in CI. Supports both Puppeteer and Playwright.
 
-Designed for test automation, internal tooling, and any workflow that requires persistent authenticated sessions — without scraping, bot detection bypass, or fingerprint spoofing.
+Designed for test automation, QA workflows, and internal tooling — without scraping, bot detection bypass, or fingerprint spoofing.
 
 ## Features
 
@@ -13,6 +13,9 @@ Designed for test automation, internal tooling, and any workflow that requires p
 - **Auto-detect login completion** — URL and cookie heuristics, optional regex target
 - **Session auto-update** — Cookies + localStorage saved periodically and after every command
 - **Automatic screenshots** — Captures a PNG after login, on session open, and on record
+- **QA toolbar** — On-page toolbar with screenshot, annotation, and recording controls
+- **Manual screenshots** — One-click screenshot from the toolbar (toolbar hidden in output)
+- **Page annotations** — Click anywhere to leave numbered notes with auto-screenshot
 - **Interactive recording** — On-page overlay UI with start/stop controls and named recordings
 - **Named recordings** — Save recordings with names, replay by name
 - **Action replay** — Replay recorded actions with configurable speed and visual cursor
@@ -84,6 +87,10 @@ sessionsnap open <url> \
 sessionsnap open https://app.acmecorp.io/dashboard --profile acme
 ```
 
+The browser opens with the **QA toolbar** (top-right corner) providing:
+- 📸 **Screenshot button** — capture a clean screenshot (toolbar hidden in output)
+- 📌 **Annotation button** — enter annotation mode to leave notes on the page
+
 When you close the browser, the session snapshot is automatically updated with the latest cookies.
 
 ### `record` — Record user actions
@@ -97,12 +104,20 @@ sessionsnap record <url> \
   [--name <recording-name>]
 ```
 
+The browser opens with the **QA toolbar** containing screenshot, annotation, and recording controls:
+
+```
+[ 📸 ] [ 📌 ] | [ ⏺ Start Recording ]
+```
+
 **Interactive mode** (no `--name`):
-1. Browser opens with an overlay showing a **"Start Recording"** button
-2. Click Start → overlay switches to recording mode (timer + action counter + Stop button)
+1. Browser opens with the toolbar showing **📸 Screenshot**, **📌 Annotate**, and **⏺ Start Recording** buttons
+2. Click Start → toolbar switches to recording mode (timer + action counter + Stop button)
 3. Perform your actions on the page
 4. Click Stop → a dialog prompts you for a recording name
 5. Enter a name and click Save → recording saved to disk
+
+> Screenshot and annotation are always available, even during recording. Actions on the toolbar itself are never recorded.
 
 **Pre-named mode** (`--name` provided):
 1. Recording starts automatically with the given name
@@ -240,6 +255,83 @@ Shows all recordings with name (if named), action count, age, action type summar
      click:6  input:4  navigation:2  mousemove:6
 ```
 
+### `annotations` — List annotations for a profile
+
+```bash
+sessionsnap annotations --profile <name> [--json]
+```
+
+Shows all annotations with note text, URL, coordinates, age, and linked screenshot:
+
+```
+[sessionsnap] 3 annotation(s) for profile "acme":
+
+  1. 📌 "Login button does not respond on first click"  (2h ago)
+     https://app.acmecorp.io/login  (450, 320)  #login-button
+     📸 annotation-ann_1739...-2026-02-12T....png
+
+  2. 📌 "Missing validation message for empty email"  (1h ago)
+     https://app.acmecorp.io/login  (380, 250)  input[name="email"]
+     📸 annotation-ann_1739...-2026-02-12T....png
+```
+
+## QA Toolbar
+
+Both `open` and `record` commands inject a floating toolbar into the browser page (top-right corner). The toolbar provides instant access to screenshot and annotation features without leaving the browser.
+
+### Screenshot Button (📸)
+
+Click the camera icon to capture a screenshot at any time.
+
+- Toolbar and all sessionsnap UI elements are **automatically hidden** in the screenshot
+- Annotation pins remain visible (useful for documenting issues)
+- Screenshots are saved as `manual-<timestamp>.png` in the profile directory
+- A "Screenshot captured!" toast confirms the action
+
+### Annotation Mode (📌)
+
+Click the pin icon to toggle annotation mode:
+
+1. **Enter annotation mode** — cursor changes to crosshair, toast confirms
+2. **Click anywhere on the page** — a popup appears near the click point
+3. **Type your note** — describe the issue, observation, or suggestion
+4. **Save** (`Ctrl/Cmd+Enter` or click Save) — a numbered pin appears at that location
+5. **Exit annotation mode** — click the pin icon again
+
+**Annotation features:**
+- Numbered pins (1, 2, 3...) placed directly on the page content
+- Hover a pin to see the note text as a tooltip
+- Click the X button on a pin to delete it
+- Each annotation **auto-captures a screenshot** with the pin and note label visible (toolbar hidden)
+- Annotations are persisted in `annotations.json` — reloaded when you revisit the same URL
+- During recording, actions in annotation mode are **not recorded** (clean separation)
+
+**Annotation data model:**
+
+```json
+{
+  "id": "ann_1739..._1",
+  "x": 450,
+  "y": 320,
+  "text": "Login button does not respond on first click",
+  "url": "https://app.acmecorp.io/login",
+  "selector": "#login-button",
+  "timestamp": "2026-02-12T14:30:00.000Z",
+  "viewport": { "width": 1440, "height": 900 },
+  "screenshotFile": "annotation-ann_1739...-2026-02-12T....png"
+}
+```
+
+### Toolbar in record vs open
+
+| Feature | `open` | `record` |
+|---------|--------|----------|
+| 📸 Screenshot | ✓ | ✓ |
+| 📌 Annotations | ✓ | ✓ |
+| ⏺ Start/Stop Recording | — | ✓ |
+| Timer + Action Counter | — | ✓ |
+| Viewport Resize Guard | — | ✓ |
+
 ### `list` — List all profiles
 
 ```bash
@@ -360,19 +452,24 @@ sessionsnap record https://app.acmecorp.io/dashboard --profile acme --name "chec
 # 4. Replay — replay the recorded flow
 sessionsnap replay --profile acme --name "checkout-flow"
 
-# 5. Open — browse with saved session (no recording)
+# 5. Open — browse with saved session (QA toolbar available)
 sessionsnap open https://app.acmecorp.io/settings --profile acme
+#    → Use 📸 to take manual screenshots
+#    → Use 📌 to annotate issues on the page
 
-# 6. Export encrypted session for CI
+# 6. View annotations
+sessionsnap annotations --profile acme
+
+# 7. Export encrypted session for CI
 sessionsnap export --profile acme --key "my-secret" --stdout
 
-# 7. Import session in CI
+# 8. Import session in CI
 echo "$BUNDLE" | sessionsnap import --profile acme --key "my-secret" --stdin
 
-# 8. List recordings
+# 9. List recordings
 sessionsnap recordings --profile acme
 
-# 9. Clean up
+# 10. Clean up
 sessionsnap clean --profile acme --force
 ```
 
@@ -608,6 +705,7 @@ graph TB
     CMD_IMPORT["import"]
     CMD_LIST["list"]
     CMD_RECORDINGS["recordings"]
+    CMD_ANNOTATIONS["annotations"]
     CMD_STATUS["status"]
     CMD_CLEAN["clean"]
   end
@@ -633,7 +731,8 @@ graph TB
   subgraph CORE["Core Layer — Shared Logic"]
     SNAPSHOT["snapshot.js\n(normalize cookies,\ncreate/update snapshot)"]
     HEURISTICS["heuristics.js\n(login detection:\nURL + cookie + regex)"]
-    RECORDER["recorder.js\n(overlay UI + action\ncapture + writeFileSync)"]
+    TOOLBAR["toolbar.js\n(QA toolbar: screenshot\n+ annotations)"]
+    RECORDER["recorder.js\n(recording controls +\naction capture + writeFileSync)"]
     REPLAYER["replayer.js\n(action execution +\nvisual cursor + fallback)"]
     DOCTOR_CORE["doctor.js\n(session health checks:\nHTTP + redirect + cookies\n+ page content)"]
     CIPHER["cipher.js\n(AES-256-GCM\nencrypt/decrypt)"]
@@ -647,11 +746,14 @@ graph TB
     SCREENSHOTS["*.png"]
     ACTIONS["actions-*.json"]
     REC_META["recordings.json"]
+    ANNOTATIONS["annotations.json"]
   end
 
   subgraph BROWSER["Browser"]
     PAGE["Browser Page"]
-    OVERLAY["Recording Overlay UI"]
+    QA_TB["QA Toolbar\n(screenshot + annotations)"]
+    OVERLAY["Recording Controls\n(start/stop + timer)"]
+    PINS["Annotation Pins"]
     CDP["CDP / storageState"]
   end
 
@@ -664,23 +766,25 @@ graph TB
   CMD_IMPORT --> BUNDLE
   BUNDLE --> CIPHER
   BUNDLE --> STORAGE
-  CMD_LIST & CMD_RECORDINGS & CMD_STATUS & CMD_CLEAN --> STORAGE
+  CMD_LIST & CMD_RECORDINGS & CMD_ANNOTATIONS & CMD_STATUS & CMD_CLEAN --> STORAGE
 
   P_CAPTURE & P_OPEN & P_RECORD & P_REPLAY & P_DOCTOR --> P_BROWSER
   P_BROWSER --> PAGE
 
   P_CAPTURE --> HEURISTICS & SNAPSHOT
-  P_OPEN --> SNAPSHOT
-  P_RECORD --> RECORDER
+  P_OPEN --> SNAPSHOT & TOOLBAR
+  P_RECORD --> RECORDER & TOOLBAR
   P_REPLAY --> REPLAYER
   P_DOCTOR --> DOCTOR_CORE
 
   PW_CAPTURE --> HEURISTICS & SNAPSHOT
-  PW_OPEN --> SNAPSHOT
-  PW_RECORD --> RECORDER
+  PW_OPEN --> SNAPSHOT & TOOLBAR
+  PW_RECORD --> RECORDER & TOOLBAR
   PW_REPLAY --> REPLAYER
   PW_DOCTOR --> DOCTOR_CORE
 
+  TOOLBAR --> QA_TB
+  TOOLBAR --> PINS
   RECORDER --> CSS_GEN
   RECORDER --> OVERLAY
   RECORDER --> PAGE
@@ -694,7 +798,7 @@ graph TB
   P_CAPTURE & P_OPEN & P_RECORD & P_REPLAY & P_DOCTOR --> STORAGE
   PW_CAPTURE & PW_OPEN & PW_RECORD & PW_REPLAY & PW_DOCTOR --> STORAGE
 
-  STORAGE --> SNAP_FILE & SCREENSHOTS & ACTIONS & REC_META
+  STORAGE --> SNAP_FILE & SCREENSHOTS & ACTIONS & REC_META & ANNOTATIONS
 
   style CLI fill:#1e293b,stroke:#475569,color:#f8fafc
   style CORE fill:#1e3a5f,stroke:#3b82f6,color:#f8fafc
@@ -762,13 +866,14 @@ sequenceDiagram
   CLI->>Store: loadSnapshot("acme") — verify session exists
   CLI->>Runner: record(url, opts)
   Runner->>Browser: launch with userDataDir
+  Runner->>Browser: injectToolbar(page) — QA toolbar (📸 + 📌)
   Runner->>Recorder: setupRecorder(page, runner, dir)
   Recorder->>Browser: inject css-selector-generator lib
   Recorder->>Browser: inject action listener script
-  Recorder->>Browser: inject overlay UI (Start/Stop)
-  Recorder->>Browser: exposeFunction(__sessionsnap_report_action)
+  Recorder->>Browser: inject recording controls (⏺ Start/⏹ Stop)
+  Recorder->>Browser: exposeFunction(__sessionsnap_push)
   Runner->>Browser: page.goto(url)
-  Browser-->>User: Page with overlay displayed
+  Browser-->>User: Page with QA toolbar displayed
   
   User->>Browser: Click "Start Recording"
   Browser->>Recorder: __sessionsnap_start_recording()
@@ -830,8 +935,11 @@ graph LR
       subgraph ACME["acme/"]
         SNAP["snapshot.json\n(cookies, meta, origins)"]
         REC_JSON["recordings.json\n(name → file mapping)"]
+        ANN_JSON["annotations.json\n(notes, pins, screenshots)"]
         CAP_PNG["capture-2026-*.png"]
         OPEN_PNG["open-2026-*.png"]
+        MANUAL_PNG["manual-2026-*.png"]
+        ANN_PNG["annotation-ann_*-2026-*.png"]
         REPLAY_PNG["replay-2026-*.png"]
         RECORD_PNG["record-2026-*.png"]
         ACTIONS1["actions-checkout_flow.json"]
@@ -856,27 +964,35 @@ graph LR
 ```mermaid
 flowchart LR
   subgraph PAGE["Browser Page Context"]
+    TOOLBAR_UI["QA Toolbar\n📸 Screenshot · 📌 Annotate\n⏺ Start / ⏹ Stop"]
     EVENTS["DOM Events\nclick · input · hover\nscroll · keydown\ndblclick · submit\ncheckbox · file\nmousemove"]
     CSS["css-selector-generator\n(robust selectors)"]
     DEBOUNCE["Debounce / Throttle\nhover: 150ms\nscroll: 400ms\nmousemove: ~16ms"]
-    OVERLAY["Overlay UI\nStart ⏺ / Stop ⏹\nTimer · Counter"]
-    FILTER["Filter\n- isOverlayEvent?\n- isRecording?\n- noise reduction"]
+    FILTER["Filter\n- isOverlayEvent?\n- isRecording?\n- isAnnotateMode?\n- noise reduction"]
   end
 
   subgraph BRIDGE["Page ↔ Node.js Bridge"]
-    EXPOSE["page.exposeFunction\n__sessionsnap_report_action"]
+    EXPOSE_REC["exposeFunction\n__sessionsnap_push"]
+    EXPOSE_SS["exposeFunction\n__sessionsnap_take_screenshot"]
+    EXPOSE_ANN["exposeFunction\n__sessionsnap_save_annotation"]
   end
 
   subgraph NODEJS["Node.js Process"]
     HANDLER["Action Handler\n(log + accumulate)"]
     SYNC_WRITE["writeFileSync\n(crash-safe)"]
     METADATA["saveRecordingMetadata\n(recordings.json)"]
+    SS_HANDLER["Screenshot Handler\n(page.screenshot)"]
+    ANN_HANDLER["Annotation Handler\n(annotations.json)"]
   end
 
-  EVENTS --> CSS --> DEBOUNCE --> FILTER --> EXPOSE
-  OVERLAY -.->|start/stop| FILTER
-  EXPOSE --> HANDLER --> SYNC_WRITE
+  EVENTS --> CSS --> DEBOUNCE --> FILTER --> EXPOSE_REC
+  TOOLBAR_UI -.->|start/stop| FILTER
+  TOOLBAR_UI -.->|📸 click| EXPOSE_SS
+  TOOLBAR_UI -.->|📌 save| EXPOSE_ANN
+  EXPOSE_REC --> HANDLER --> SYNC_WRITE
   HANDLER --> METADATA
+  EXPOSE_SS --> SS_HANDLER
+  EXPOSE_ANN --> ANN_HANDLER
 
   style PAGE fill:#3b0764,stroke:#a855f7,color:#f8fafc
   style BRIDGE fill:#713f12,stroke:#eab308,color:#f8fafc
@@ -930,7 +1046,8 @@ sessionsnap/
     core/
       snapshot.js           # Canonical session format & normalization
       heuristics.js         # Login detection logic (URL + cookie polling)
-      recorder.js           # Injected script + overlay UI for recording
+      toolbar.js            # QA toolbar: screenshot + annotation injection
+      recorder.js           # Recording controls + action capture + writeFileSync
       replayer.js           # Replay engine for recorded actions
       doctor.js             # Session health checks (HTTP, redirect, cookies, content)
       cipher.js             # AES-256-GCM encrypt/decrypt (node:crypto)

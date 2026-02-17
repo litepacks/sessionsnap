@@ -22,15 +22,16 @@ program
   .option('--out <file>', 'Custom output path for the snapshot JSON')
   .option('--wait <minutes>', 'Max minutes to wait for login', parseFloat)
   .option('--target <pattern>', 'Regex pattern to wait for in URL (e.g., "/dashboard" or "^https://.*/app")')
+  .option('--fullscreen', 'Launch browser in fullscreen mode')
   .action(async (url, opts) => {
     validateRunner(opts.runner);
     try {
       if (opts.runner === 'puppeteer') {
         const { capture } = await import('../src/puppeteer/capture.js');
-        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, targetPattern: opts.target });
+        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, targetPattern: opts.target, fullscreen: opts.fullscreen || false });
       } else {
         const { capture } = await import('../src/playwright/capture.js');
-        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, targetPattern: opts.target });
+        await capture(url, { profile: opts.profile, out: opts.out, waitMinutes: opts.wait, targetPattern: opts.target, fullscreen: opts.fullscreen || false });
       }
     } catch (err) {
       console.error(`[sessionsnap] Error: ${err.message}`);
@@ -39,19 +40,22 @@ program
   });
 
 program
-  .command('open <url>')
-  .description('Open a URL using a previously captured session profile')
+  .command('open [url]')
+  .description('Open a URL using a previously captured session profile (URL defaults to snapshot startUrl)')
   .option('--runner <runner>', 'Browser runner: puppeteer or playwright (auto-detected from profile)')
   .requiredOption('--profile <name>', 'Profile name to load')
+  .option('--fullscreen', 'Launch browser in fullscreen mode (auto-detected from capture if not set)')
   .action(async (url, opts) => {
     try {
+      const resolvedUrl = await resolveUrl(url, opts.profile);
+      const fullscreen = await resolveFullscreen(opts.fullscreen, opts.profile);
       const runner = await resolveRunner(opts.profile, opts.runner);
       if (runner === 'puppeteer') {
         const { open } = await import('../src/puppeteer/open.js');
-        await open(url, { profile: opts.profile });
+        await open(resolvedUrl, { profile: opts.profile, fullscreen });
       } else {
         const { open } = await import('../src/playwright/open.js');
-        await open(url, { profile: opts.profile });
+        await open(resolvedUrl, { profile: opts.profile, fullscreen });
       }
     } catch (err) {
       console.error(`[sessionsnap] Error: ${err.message}`);
@@ -60,20 +64,23 @@ program
   });
 
 program
-  .command('record <url>')
-  .description('Record user actions on an existing session profile (start/stop via on-page overlay)')
+  .command('record [url]')
+  .description('Record user actions on an existing session profile (URL defaults to snapshot startUrl)')
   .option('--runner <runner>', 'Browser runner: puppeteer or playwright (auto-detected from profile)')
   .requiredOption('--profile <name>', 'Profile name to load')
   .option('--name <recordingName>', 'Pre-set recording name (auto-starts recording)')
+  .option('--fullscreen', 'Launch browser in fullscreen mode (auto-detected from capture if not set)')
   .action(async (url, opts) => {
     try {
+      const resolvedUrl = await resolveUrl(url, opts.profile);
+      const fullscreen = await resolveFullscreen(opts.fullscreen, opts.profile);
       const runner = await resolveRunner(opts.profile, opts.runner);
       if (runner === 'puppeteer') {
         const { record } = await import('../src/puppeteer/record.js');
-        await record(url, { profile: opts.profile, recordName: opts.name });
+        await record(resolvedUrl, { profile: opts.profile, recordName: opts.name, fullscreen });
       } else {
         const { record } = await import('../src/playwright/record.js');
-        await record(url, { profile: opts.profile, recordName: opts.name });
+        await record(resolvedUrl, { profile: opts.profile, recordName: opts.name, fullscreen });
       }
     } catch (err) {
       console.error(`[sessionsnap] Error: ${err.message}`);
@@ -629,6 +636,47 @@ function validateRunner(runner) {
     console.error(`[sessionsnap] Invalid runner: "${runner}". Use puppeteer or playwright.`);
     process.exit(1);
   }
+}
+
+/**
+ * Resolve URL for open/record commands.
+ * If a URL is explicitly given, use it. Otherwise fall back to snapshot's startUrl.
+ *
+ * @param {string|undefined} url - The URL argument (undefined if not passed)
+ * @param {string} profile
+ * @returns {Promise<string>} resolved URL
+ */
+async function resolveUrl(url, profile) {
+  if (url) return url;
+  try {
+    const snap = await loadSnapshot(profile);
+    const fallback = snap.meta?.startUrl;
+    if (fallback) {
+      console.log(`[sessionsnap] No URL provided, using snapshot startUrl: ${fallback}`);
+      return fallback;
+    }
+  } catch { /* snapshot not found */ }
+  throw new Error('No URL provided and no startUrl found in snapshot. Please specify a URL.');
+}
+
+/**
+ * Resolve fullscreen mode for open/record commands.
+ * If --fullscreen is explicitly given, use it. Otherwise fall back to snapshot's meta.fullscreen.
+ *
+ * @param {boolean|undefined} explicit - The --fullscreen flag (undefined if not passed)
+ * @param {string} profile
+ * @returns {Promise<boolean>} resolved fullscreen flag
+ */
+async function resolveFullscreen(explicit, profile) {
+  if (explicit) return true;
+  try {
+    const snap = await loadSnapshot(profile);
+    if (snap.meta?.fullscreen) {
+      console.log('[sessionsnap] Fullscreen mode detected from capture profile.');
+      return true;
+    }
+  } catch { /* snapshot not found */ }
+  return false;
 }
 
 /**

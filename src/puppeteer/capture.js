@@ -4,8 +4,8 @@ import { createSnapshot, collectPuppeteerState } from '../core/snapshot.js';
 import { waitForNetworkIdle } from '../core/lifecycle.js';
 import { launchBrowser } from './browser.js';
 
-export async function capture(url, { profile, out, waitMinutes, targetPattern }) {
-  const { browser, page } = await launchBrowser(profile);
+export async function capture(url, { profile, out, waitMinutes, targetPattern, fullscreen }) {
+  const { browser, page } = await launchBrowser(profile, { fullscreen });
 
   console.log(`[sessionsnap] Navigating to: ${url}`);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -35,6 +35,7 @@ export async function capture(url, { profile, out, waitMinutes, targetPattern })
     finalUrl,
     cookies,
     origins,
+    fullscreen,
   });
 
   const filePath = await saveSnapshot(profile, snapshot);

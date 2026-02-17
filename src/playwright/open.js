@@ -4,11 +4,11 @@ import { onTabClose, updateAndSaveSnapshot, waitForNetworkIdle } from '../core/l
 import { injectToolbar } from '../core/toolbar.js';
 import { launchContext } from './browser.js';
 
-export async function open(url, { profile }) {
+export async function open(url, { profile, fullscreen }) {
   // Verify snapshot exists
   await loadSnapshot(profile);
 
-  const { context, page } = await launchContext(profile);
+  const { context, page } = await launchContext(profile, { fullscreen });
 
   // Inject QA toolbar (screenshot + annotation)
   await injectToolbar(page, 'playwright', profile);

@@ -5,11 +5,11 @@ import { collectPlaywrightState } from '../core/snapshot.js';
 import { onTabClose, updateAndSaveSnapshot, waitForNetworkIdle } from '../core/lifecycle.js';
 import { launchContext } from './browser.js';
 
-export async function record(url, { profile, recordName }) {
+export async function record(url, { profile, recordName, fullscreen }) {
   // Verify snapshot exists
   await loadSnapshot(profile);
 
-  const { context, page, userDataDir } = await launchContext(profile);
+  const { context, page, userDataDir } = await launchContext(profile, { fullscreen });
 
   // Inject QA toolbar (screenshot + annotation) before recorder
   await injectToolbar(page, 'playwright', profile);

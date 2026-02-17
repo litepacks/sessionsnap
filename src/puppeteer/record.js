@@ -5,11 +5,11 @@ import { collectPuppeteerState } from '../core/snapshot.js';
 import { onTabClose, updateAndSaveSnapshot, waitForNetworkIdle } from '../core/lifecycle.js';
 import { launchBrowser } from './browser.js';
 
-export async function record(url, { profile, recordName }) {
+export async function record(url, { profile, recordName, fullscreen }) {
   // Verify snapshot exists
   await loadSnapshot(profile);
 
-  const { browser, page, userDataDir } = await launchBrowser(profile);
+  const { browser, page, userDataDir } = await launchBrowser(profile, { fullscreen });
 
   // Inject QA toolbar (screenshot + annotation) before recorder
   await injectToolbar(page, 'puppeteer', profile);

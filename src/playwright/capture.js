@@ -4,8 +4,8 @@ import { createSnapshot, normalizePlaywrightState } from '../core/snapshot.js';
 import { waitForNetworkIdle } from '../core/lifecycle.js';
 import { launchContext } from './browser.js';
 
-export async function capture(url, { profile, out, waitMinutes, targetPattern }) {
-  const { context, page } = await launchContext(profile);
+export async function capture(url, { profile, out, waitMinutes, targetPattern, fullscreen }) {
+  const { context, page } = await launchContext(profile, { fullscreen });
 
   console.log(`[sessionsnap] Navigating to: ${url}`);
   await page.goto(url, { waitUntil: 'domcontentloaded' });
@@ -36,6 +36,7 @@ export async function capture(url, { profile, out, waitMinutes, targetPattern })
     finalUrl,
     cookies,
     origins,
+    fullscreen,
   });
 
   const filePath = await saveSnapshot(profile, snapshot);

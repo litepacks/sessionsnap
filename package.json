@@ -1,6 +1,6 @@
 {
   "name": "sessionsnap",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "Capture and reuse authenticated browser sessions (Puppeteer + Playwright)",
   "type": "module",
   "bin": {

@@ -120,10 +120,17 @@ export function getChromeExecutable() {
  * Adds --no-sandbox automatically in Docker/CI environments.
  *
  * @param {{ width: number, height: number }} viewport
+ * @param {{ fullscreen?: boolean }} [opts]
  * @returns {string[]}
  */
-export function getChromeArgs(viewport) {
-  const args = [`--window-size=${viewport.width},${viewport.height}`];
+export function getChromeArgs(viewport, opts = {}) {
+  const args = [];
+
+  if (opts.fullscreen) {
+    args.push('--start-fullscreen');
+  } else {
+    args.push(`--window-size=${viewport.width},${viewport.height}`);
+  }
 
   // Detect Docker / CI and add --no-sandbox (required for headless Chrome in containers)
   const inDocker = existsSync('/.dockerenv');
@@ -142,7 +149,7 @@ export function getChromeArgs(viewport) {
  * Handles Chrome discovery, error reporting, and first-page retrieval.
  *
  * @param {string} profile - Profile name
- * @param {{ headless?: boolean }} [opts]
+ * @param {{ headless?: boolean, fullscreen?: boolean }} [opts]
  * @returns {Promise<{ browser: object, page: object, userDataDir: string }>}
  */
 export async function launchBrowser(profile, opts = {}) {
@@ -160,7 +167,9 @@ export async function launchBrowser(profile, opts = {}) {
   }
 
   const headless = opts.headless ?? false;
-  console.log(`[sessionsnap] Launching browser (Puppeteer${headless ? ', headless' : ''})...`);
+  const fullscreen = opts.fullscreen ?? false;
+
+  console.log(`[sessionsnap] Launching browser (Puppeteer${headless ? ', headless' : ''}${fullscreen ? ', fullscreen' : ''})...`);
 
   let browser;
   try {
@@ -168,8 +177,8 @@ export async function launchBrowser(profile, opts = {}) {
       headless,
       executablePath,
       userDataDir,
-      defaultViewport: DEFAULT_VIEWPORT,
-      args: getChromeArgs(DEFAULT_VIEWPORT),
+      defaultViewport: fullscreen ? null : DEFAULT_VIEWPORT,
+      args: getChromeArgs(DEFAULT_VIEWPORT, { fullscreen }),
     });
   } catch (err) {
     console.error(`[sessionsnap] Failed to launch browser: ${err.message}`);

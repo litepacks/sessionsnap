@@ -1,4 +1,4 @@
-export function createSnapshot({ runner, profile, startUrl, finalUrl, cookies, origins }) {
+export function createSnapshot({ runner, profile, startUrl, finalUrl, cookies, origins, fullscreen }) {
   return {
     meta: {
       runner,
@@ -6,6 +6,7 @@ export function createSnapshot({ runner, profile, startUrl, finalUrl, cookies, o
       capturedAt: new Date().toISOString(),
       startUrl,
       finalUrl,
+      fullscreen: fullscreen || false,
     },
     cookies: cookies ?? [],
     origins: origins ?? [],

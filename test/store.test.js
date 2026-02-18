@@ -1,13 +1,9 @@
-import { describe, it, beforeEach, afterEach } from 'node:test';
+import { describe, it, beforeEach, afterEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
-
-// We need to override the BASE_DIR used by store.js.
-// We'll test the module functions by importing and calling them,
-// but for isolation we re-implement the key helpers with a temp dir.
 
 import {
   getProfileDir,
@@ -15,7 +11,9 @@ import {
   getSnapshotPath,
   saveSnapshot,
   loadSnapshot,
+  deleteProfile,
 } from '../src/store.js';
+import { closeDb } from '../src/db.js';
 
 describe('store', () => {
   // Note: these tests use the real ~/.sessionsnap path via the module.
@@ -23,9 +21,12 @@ describe('store', () => {
   const testProfile = `__test_${Date.now()}_${Math.random().toString(36).slice(2)}`;
 
   afterEach(async () => {
-    // Clean up the test profile directory
-    const dir = getProfileDir(testProfile);
-    try { await rm(dir, { recursive: true }); } catch {}
+    // Clean up the test profile (DB + directory)
+    try { await deleteProfile(testProfile); } catch {}
+  });
+
+  after(async () => {
+    await closeDb();
   });
 
   describe('getProfileDir', () => {

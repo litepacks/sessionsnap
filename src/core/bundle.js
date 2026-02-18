@@ -14,7 +14,12 @@ import {
   getProfileDir,
   ensureProfileDir,
   loadSnapshot,
+  saveSnapshot,
   loadRecordingsMetadata,
+  loadRecordingByName,
+  saveRecordingMetadata,
+  saveActionsWithLabel,
+  listNamedRecordings,
 } from '../store.js';
 
 const BUNDLE_VERSION = 2;
@@ -122,26 +127,21 @@ async function readSessionEntry(profileDir, relPath) {
 export async function exportBundle(profile) {
   const profileDir = getProfileDir(profile);
 
-  // Load snapshot
+  // Load snapshot from DB/store
   const snapshot = await loadSnapshot(profile);
 
-  // Load recordings metadata
+  // Load recordings metadata from DB/store
   const recordings = await loadRecordingsMetadata(profile);
 
-  // Load all action files
-  let files;
-  try {
-    files = await readdir(profileDir);
-  } catch {
-    throw new Error(`Profile directory not found for "${profile}".`);
-  }
-
-  const actionFiles = files.filter((f) => f.startsWith('actions-') && f.endsWith('.json'));
+  // Load all action data from DB/store
   const actions = {};
-
-  for (const file of actionFiles) {
-    const raw = await readFile(join(profileDir, file), 'utf-8');
-    actions[file] = JSON.parse(raw);
+  const namedRecs = await listNamedRecordings(profile);
+  for (const rec of namedRecs) {
+    try {
+      const recActions = await loadRecordingByName(profile, rec.name);
+      const fileLabel = rec.file || `actions-${rec.name}.json`;
+      actions[fileLabel] = recActions;
+    } catch { /* skip missing recordings */ }
   }
 
   // Collect Chrome session files (binary, base64-encoded)
@@ -184,25 +184,38 @@ export async function importBundle(profile, bundle) {
 
   const profileDir = await ensureProfileDir(profile);
 
-  // Write snapshot
+  // Save snapshot to DB via store
   if (bundle.snapshot) {
-    // Update profile name in meta to match target profile
     const snapshot = {
       ...bundle.snapshot,
       meta: { ...bundle.snapshot.meta, profile },
     };
-    await writeFile(join(profileDir, 'snapshot.json'), JSON.stringify(snapshot, null, 2), 'utf-8');
+    await saveSnapshot(profile, snapshot);
   }
 
-  // Write recordings metadata
+  // Save recordings metadata + actions to DB via store
   if (bundle.recordings && Object.keys(bundle.recordings).length > 0) {
-    await writeFile(join(profileDir, 'recordings.json'), JSON.stringify(bundle.recordings, null, 2), 'utf-8');
-  }
-
-  // Write action files
-  if (bundle.actions) {
+    for (const [name, entry] of Object.entries(bundle.recordings)) {
+      const fileLabel = entry.file || `actions-${name}.json`;
+      // Save actions data if available
+      if (bundle.actions && bundle.actions[fileLabel]) {
+        await saveActionsWithLabel(profile, fileLabel, bundle.actions[fileLabel]);
+        // Then set the name via metadata
+        await saveRecordingMetadata(profile, name, fileLabel, {
+          actionCount: bundle.actions[fileLabel].length,
+          createdAt: entry.createdAt,
+        });
+      } else {
+        await saveRecordingMetadata(profile, name, fileLabel, {
+          actionCount: entry.actionCount || 0,
+          createdAt: entry.createdAt,
+        });
+      }
+    }
+  } else if (bundle.actions) {
+    // Unnamed action files without recordings metadata
     for (const [filename, data] of Object.entries(bundle.actions)) {
-      await writeFile(join(profileDir, filename), JSON.stringify(data, null, 2), 'utf-8');
+      await saveActionsWithLabel(profile, filename, data);
     }
   }
 

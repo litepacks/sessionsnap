@@ -1,6 +1,6 @@
 {
   "name": "sessionsnap",
-  "version": "0.0.5",
+  "version": "0.1.0",
   "description": "Capture and reuse authenticated browser sessions (Puppeteer + Playwright)",
   "type": "module",
   "bin": {
@@ -13,8 +13,10 @@
     "test:all": "node --test test/*.test.js && node --test e2e/test.js"
   },
   "dependencies": {
+    "better-sqlite3": "^11.10.0",
     "commander": "^12.1.0",
     "css-selector-generator": "^3.8.0",
+    "knex": "^3.1.0",
     "puppeteer-core": "^24.2.1"
   },
   "optionalDependencies": {

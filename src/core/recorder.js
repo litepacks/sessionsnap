@@ -14,10 +14,11 @@
  *   - Optional auto-start with pre-set name
  */
 
-import { writeFileSync, mkdirSync, readFileSync } from 'node:fs';
+import { mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { TOOLBAR_SCRIPT } from './toolbar.js';
+import { getRawDb } from '../db.js';
 
 // Load the UMD bundle of css-selector-generator to inject into pages.
 // createRequire uses the "require" condition in package.json exports,
@@ -946,29 +947,42 @@ function describeAction(action) {
  * @returns {Promise<{ getActions, count, filePath, waitForStop }>}
  */
 export async function setupRecorder(page, runner, profileDir, options = {}) {
-  const { autoStart = false, name: presetName = null, onStop = null } = options;
+  const { autoStart = false, name: presetName = null, onStop = null, profile: profileName = null } = options;
   const actions = [];
   let isRecording = false;
   let currentFilePath = null;
   let stopResolve = null;
+  let dbRowId = null; // SQLite recording row id
 
   // Promise that resolves when recording is stopped via UI
   const stopPromise = new Promise((resolve) => {
     stopResolve = resolve;
   });
 
-  // Create initial file path (will be renamed on stop if name is given)
+  // Create initial file label (virtual — used for API compat)
   const ts = new Date().toISOString().replace(/[:.]/g, '-');
-  const initialFileName = presetName
+  const initialFileLabel = presetName
     ? `actions-${presetName.replace(/[^a-zA-Z0-9_-]/g, '_')}.json`
     : `actions-recording-${ts}.json`;
-  currentFilePath = join(profileDir, initialFileName);
+  currentFilePath = join(profileDir, initialFileLabel);
 
-  // Ensure profile dir exists (sync for safety)
+  // Ensure profile dir exists (sync for safety — still needed for Chrome userDataDir)
   mkdirSync(profileDir, { recursive: true });
 
-  // Write initial empty file so it exists even if no actions are recorded
-  writeFileSync(currentFilePath, '[]', 'utf-8');
+  // Insert initial empty recording row into SQLite (sync, crash-safe)
+  const db = getRawDb();
+  if (profileName) {
+    db.prepare('INSERT OR IGNORE INTO profiles (name, created_at) VALUES (?, ?)').run(
+      profileName,
+      new Date().toISOString(),
+    );
+    const info = db
+      .prepare(
+        'INSERT INTO recordings (profile, name, file_label, actions, action_count, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      )
+      .run(profileName, presetName || null, initialFileLabel, '[]', 0, new Date().toISOString());
+    dbRowId = info.lastInsertRowid;
+  }
 
   // 1. Expose the push callback — survives navigations
   await page.exposeFunction('__sessionsnap_push', (jsonStr) => {
@@ -977,10 +991,16 @@ export async function setupRecorder(page, runner, profileDir, options = {}) {
       const action = JSON.parse(jsonStr);
       actions.push(action);
 
-      // IMMEDIATELY write to disk — survives any crash/SIGINT/kill
-      try {
-        writeFileSync(currentFilePath, JSON.stringify(actions, null, 2), 'utf-8');
-      } catch { /* disk write failed — at least we have in-memory */ }
+      // IMMEDIATELY write to SQLite — crash-safe via WAL journal
+      if (dbRowId) {
+        try {
+          db.prepare('UPDATE recordings SET actions = ?, action_count = ? WHERE id = ?').run(
+            JSON.stringify(actions),
+            actions.length,
+            dbRowId,
+          );
+        } catch { /* db write failed — at least we have in-memory */ }
+      }
 
       // Real-time log
       const desc = describeAction(action);
@@ -998,33 +1018,25 @@ export async function setupRecorder(page, runner, profileDir, options = {}) {
     isRecording = false;
     const finalName = recordingName || presetName || `recording-${ts}`;
     const safeName = finalName.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const finalFileName = `actions-${safeName}.json`;
-    const finalFilePath = join(profileDir, finalFileName);
+    const finalFileLabel = `actions-${safeName}.json`;
 
-    // Rename file if name differs from initial
-    if (finalFilePath !== currentFilePath) {
+    // Update DB row with final name and actions
+    if (dbRowId) {
       try {
-        // Write to final path
-        writeFileSync(finalFilePath, JSON.stringify(actions, null, 2), 'utf-8');
-        // Remove initial file (best effort)
-        try {
-          const { unlinkSync } = await import('node:fs');
-          if (currentFilePath !== finalFilePath) {
-            unlinkSync(currentFilePath);
-          }
-        } catch { /* ignore */ }
-        currentFilePath = finalFilePath;
-      } catch {
-        // Keep original file path if rename fails
-      }
-    } else {
-      // Final write to ensure latest actions are saved
-      try {
-        writeFileSync(currentFilePath, JSON.stringify(actions, null, 2), 'utf-8');
+        db.prepare('UPDATE recordings SET name = ?, file_label = ?, actions = ?, action_count = ? WHERE id = ?').run(
+          finalName,
+          finalFileLabel,
+          JSON.stringify(actions),
+          actions.length,
+          dbRowId,
+        );
       } catch { /* ignore */ }
     }
 
-    console.log(`[sessionsnap] ⏹ Recording stopped: "${finalName}" (${actions.length} actions) → ${currentFilePath}`);
+    const finalFilePath = join(profileDir, finalFileLabel);
+    currentFilePath = finalFilePath;
+
+    console.log(`[sessionsnap] ⏹ Recording stopped: "${finalName}" (${actions.length} actions)`);
 
     if (onStop) {
       try {
@@ -1050,10 +1062,12 @@ export async function setupRecorder(page, runner, profileDir, options = {}) {
     console.error(`[sessionsnap] Tests must be recorded at a fixed viewport to ensure reliable replay.`);
     console.error(`[sessionsnap] Recorded ${actions.length} actions have been discarded.\n`);
 
-    // Clear actions file
-    try {
-      writeFileSync(currentFilePath, '[]', 'utf-8');
-    } catch { /* ignore */ }
+    // Clear actions in DB
+    if (dbRowId) {
+      try {
+        db.prepare('UPDATE recordings SET actions = ?, action_count = 0 WHERE id = ?').run('[]', dbRowId);
+      } catch { /* ignore */ }
+    }
 
     if (stopResolve) {
       stopResolve({ name: null, actions: [], filePath: currentFilePath, cancelled: true, reason: 'resize' });

@@ -1,0 +1,989 @@
+<!DOCTYPE html>
+<html lang="en" class="h-full">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>SessionSnap</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/mithril@2.2.2/mithril.min.js"></script>
+  <style>
+    .console-out { font-family: 'SF Mono', Monaco, 'Cascadia Mono', Consolas, monospace; }
+    .console-out::-webkit-scrollbar { width: 6px; }
+    .console-out::-webkit-scrollbar-track { background: #0f172a; }
+    .console-out::-webkit-scrollbar-thumb { background: #475569; border-radius: 3px; }
+    @keyframes pulse-dot { 0%,100%{opacity:1} 50%{opacity:.3} }
+    .anim-pulse { animation: pulse-dot 1.5s ease-in-out infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+    .anim-spin { animation: spin .7s linear infinite; }
+    a { text-decoration: none !important; }
+  </style>
+  <script>
+    tailwind.config = {
+      theme: { extend: { fontFamily: { sans: ['Inter', 'system-ui', 'sans-serif'] } } }
+    }
+  </script>
+</head>
+<body class="h-full bg-gray-50 text-gray-800 antialiased">
+<div id="app" class="h-full"></div>
+<script>
+
+// ═══════════════════════════════════════════════════════════
+//  API Client
+// ═══════════════════════════════════════════════════════════
+function enc(s) { return encodeURIComponent(s); }
+
+const api = {
+  stats:            ()           => m.request({ url: '/api/stats' }),
+  profiles:         ()           => m.request({ url: '/api/profiles' }),
+  profile:          (n)          => m.request({ url: `/api/profiles/${enc(n)}` }),
+  recordings:       (n)          => m.request({ url: `/api/profiles/${enc(n)}/recordings` }),
+  actions:          (n, r)       => m.request({ url: `/api/profiles/${enc(n)}/recordings/${enc(r)}/actions` }),
+  schema:           (n, r)       => m.request({ url: `/api/profiles/${enc(n)}/recordings/${enc(r)}/schema` }),
+  saveSchema:       (n, r, s)    => m.request({ method: 'PUT', url: `/api/profiles/${enc(n)}/recordings/${enc(r)}/schema`, body: s }),
+  annotations:      (n)          => m.request({ url: `/api/profiles/${enc(n)}/annotations` }),
+  runs:             (n)          => m.request({ url: `/api/profiles/${enc(n)}/runs` }),
+  mockPreview:      (n, r, loc)  => m.request({ method: 'POST', url: `/api/profiles/${enc(n)}/recordings/${enc(r)}/mock-preview`, body: { locale: loc || 'en' } }),
+  deleteProfile:    (n)          => m.request({ method: 'DELETE', url: `/api/profiles/${enc(n)}` }),
+  deleteRecording:  (n, r)       => m.request({ method: 'DELETE', url: `/api/profiles/${enc(n)}/recordings/${enc(r)}` }),
+  deleteScreenshot: (n, f)       => m.request({ method: 'DELETE', url: `/api/profiles/${enc(n)}/screenshots/${enc(f)}` }),
+};
+
+// SSE replay via fetch (POST with streaming response)
+async function startReplay(profile, rec, opts, onLog, onDone) {
+  try {
+    const resp = await fetch(`/api/profiles/${enc(profile)}/recordings/${enc(rec)}/replay`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(opts),
+    });
+    const reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split('\n\n');
+      buf = parts.pop();
+      for (const part of parts) {
+        let ev = 'message', data = '';
+        for (const line of part.split('\n')) {
+          if (line.startsWith('event: ')) ev = line.slice(7);
+          else if (line.startsWith('data: ')) data = line.slice(6);
+        }
+        try {
+          const parsed = JSON.parse(data);
+          if (ev === 'start') onLog({ text: '$ ' + (parsed.command || ''), cmd: true });
+          else if (ev === 'log') onLog(parsed);
+          else if (ev === 'done') onDone(parsed);
+        } catch { /* skip malformed */ }
+        m.redraw();
+      }
+    }
+  } catch (err) {
+    onLog({ text: 'Connection error: ' + err.message, error: true });
+    onDone({ code: -1 });
+    m.redraw();
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+//  Helpers
+// ═══════════════════════════════════════════════════════════
+function timeSince(d) {
+  if (!d) return '';
+  const s = Math.floor((Date.now() - new Date(d).getTime()) / 1000);
+  if (s < 60) return 'just now';
+  const min = Math.floor(s / 60);
+  if (min < 60) return min + 'm';
+  const h = Math.floor(min / 60);
+  if (h < 24) return h + 'h';
+  const days = Math.floor(h / 24);
+  if (days < 30) return days + 'd';
+  return Math.floor(days / 30) + 'mo';
+}
+
+function fmtDuration(ms) {
+  if (!ms && ms !== 0) return '—';
+  if (ms < 1000) return ms + 'ms';
+  const s = (ms / 1000).toFixed(1);
+  return s + 's';
+}
+
+function trunc(s, n) { return !s ? '' : s.length > n ? s.slice(0, n) + '…' : s; }
+
+function fmtDate(d) {
+  if (!d) return '—';
+  try { return new Date(d).toLocaleString('en-US'); } catch { return d; }
+}
+
+function bdg(text, color) {
+  const c = {
+    indigo:  'bg-indigo-50 text-indigo-700 ring-indigo-600/10',
+    emerald: 'bg-emerald-50 text-emerald-700 ring-emerald-600/10',
+    amber:   'bg-amber-50 text-amber-700 ring-amber-600/10',
+    rose:    'bg-rose-50 text-rose-700 ring-rose-600/10',
+    sky:     'bg-sky-50 text-sky-700 ring-sky-600/10',
+    purple:  'bg-purple-50 text-purple-700 ring-purple-600/10',
+    gray:    'bg-gray-50 text-gray-600 ring-gray-500/10',
+  };
+  return m('span', {
+    class: 'inline-flex items-center px-2 py-0.5 rounded-md text-xs font-medium ring-1 ring-inset ' + (c[color] || c.gray),
+  }, text);
+}
+
+function runnerBdg(r) { return bdg(r || '?', r === 'puppeteer' ? 'indigo' : 'purple'); }
+
+function statusBdg(status) {
+  return bdg(status || '?', status === 'success' ? 'emerald' : 'rose');
+}
+
+function inputCls() {
+  return 'w-full px-2.5 py-1.5 text-sm rounded-lg border border-gray-200 focus:border-indigo-400 focus:ring-2 focus:ring-indigo-100 outline-none transition bg-white';
+}
+
+function spinner(size) {
+  size = size || 8;
+  return m('div', { class: `anim-spin h-${size} w-${size} rounded-full border-4 border-indigo-600 border-t-transparent` });
+}
+
+function confirmDelete(msg, fn) {
+  if (confirm(msg)) fn();
+}
+
+// ═══════════════════════════════════════════════════════════
+//  Shared Components
+// ═══════════════════════════════════════════════════════════
+
+// ── Image Modal (global) ──
+const Modal = {
+  src: null,
+  title: '',
+  note: '',
+  open(src, title, note) {
+    Modal.src = src;
+    Modal.title = title || '';
+    Modal.note = note || '';
+    m.redraw();
+    document.addEventListener('keydown', Modal._onKey);
+  },
+  close() {
+    Modal.src = null;
+    m.redraw();
+    document.removeEventListener('keydown', Modal._onKey);
+  },
+  _onKey(e) { if (e.key === 'Escape') Modal.close(); },
+  view() {
+    if (!Modal.src) return null;
+    return m('div', {
+      class: 'fixed inset-0 z-[100] flex items-center justify-center bg-black/70 backdrop-blur-sm p-4',
+      onclick: (e) => { if (e.target === e.currentTarget) Modal.close(); },
+    }, [
+      m('div', { class: 'relative max-w-5xl w-full max-h-[90vh] flex flex-col bg-white rounded-2xl overflow-hidden shadow-2xl' }, [
+        // Close button
+        m('button', {
+          class: 'absolute top-3 right-3 z-10 w-8 h-8 rounded-full bg-black/50 text-white flex items-center justify-center hover:bg-black/70 transition text-lg',
+          onclick: Modal.close,
+        }, '\u00D7'),
+        // Image
+        m('div', { class: 'flex-1 overflow-auto bg-gray-100 flex items-center justify-center' },
+          m('img', { src: Modal.src, class: 'max-w-full max-h-[75vh] object-contain', alt: Modal.title }),
+        ),
+        // Footer
+        (Modal.title || Modal.note) && m('div', { class: 'px-5 py-3 border-t border-gray-100' }, [
+          Modal.title && m('p', { class: 'text-sm font-mono text-gray-600 truncate' }, Modal.title),
+          Modal.note && m('p', { class: 'text-sm text-gray-800 mt-1' }, Modal.note),
+        ]),
+      ]),
+    ]);
+  },
+};
+
+function Navbar() {
+  return {
+    view() {
+      return m('nav', {
+        class: 'bg-white border-b border-gray-200 px-6 py-3 flex items-center gap-4 sticky top-0 z-50',
+      }, [
+        m('a', { href: '#!/', class: 'flex items-center gap-2' }, [
+          m('span.text-xl', '📸'),
+          m('span.font-bold.text-lg.text-gray-900', 'SessionSnap'),
+        ]),
+        m('span.text-gray-300', '|'),
+        m('a', { href: '#!/', class: 'text-sm text-gray-500 hover:text-indigo-600 transition' }, 'Dashboard'),
+      ]);
+    },
+  };
+}
+
+function Crumbs() {
+  return {
+    view(vnode) {
+      const items = vnode.attrs.items || [];
+      return m('nav', { class: 'flex items-center gap-1 text-sm text-gray-500 mb-6' },
+        items.map((it, i) => [
+          i > 0 && m('span.mx-1.text-gray-300', '/'),
+          it.href
+            ? m('a', { href: it.href, class: 'text-indigo-600 hover:text-indigo-800 transition' }, it.label)
+            : m('span.text-gray-800.font-medium', it.label),
+        ]),
+      );
+    },
+  };
+}
+
+function Empty() {
+  return {
+    view(vnode) {
+      return m('div', { class: 'flex flex-col items-center justify-center py-16 text-center' }, [
+        m('div.text-5xl.mb-4', vnode.attrs.icon || '📭'),
+        m('h3.text-lg.font-medium.text-gray-900.mb-1', vnode.attrs.title),
+        vnode.attrs.desc && m('p.text-sm.text-gray-500.max-w-md', vnode.attrs.desc),
+      ]);
+    },
+  };
+}
+
+function trashBtn(onclick, title) {
+  return m('button', {
+    class: 'p-1 rounded hover:bg-rose-50 text-gray-400 hover:text-rose-500 transition',
+    title: title || 'Delete',
+    onclick: (e) => { e.preventDefault(); e.stopPropagation(); onclick(); },
+  }, '🗑');
+}
+
+// ═══════════════════════════════════════════════════════════
+//  Dashboard
+// ═══════════════════════════════════════════════════════════
+function StatCard(icon, label, value, sub) {
+  return m('div', { class: 'bg-white rounded-xl border border-gray-100 shadow-sm p-4 flex items-center gap-3' }, [
+    m('span.text-2xl', icon),
+    m('div', [
+      m('div', { class: 'text-xl font-bold text-gray-900' }, value ?? '—'),
+      m('div', { class: 'text-xs text-gray-500' }, label),
+      sub && m('div', { class: 'text-[10px] text-gray-400 mt-0.5' }, sub),
+    ]),
+  ]);
+}
+
+const Dashboard = {
+  list: [],
+  stats: null,
+  loading: true,
+
+  oninit() {
+    this.loading = true;
+    Promise.all([
+      api.profiles().then((d) => { this.list = d; }),
+      api.stats().then((s) => { this.stats = s; }).catch(() => {}),
+    ]).finally(() => { this.loading = false; });
+  },
+
+  view() {
+    const st = this.stats;
+    return m('div.min-h-full', [
+      m(Navbar),
+      m(Modal),
+      m('div', { class: 'max-w-6xl mx-auto px-6 py-8' }, [
+        m('div.mb-6', [
+          m('h1.text-2xl.font-bold.text-gray-900', 'Dashboard'),
+          m('p.text-sm.text-gray-500.mt-1', 'Your saved browser sessions'),
+        ]),
+
+        // ── Stats bar ──
+        st && m('div', { class: 'grid gap-3 grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 mb-8' }, [
+          StatCard('📁', 'Profiles', st.profiles),
+          StatCard('🔴', 'Recordings', st.recordings),
+          StatCard('📸', 'Screenshots', st.screenshots),
+          StatCard('📌', 'Annotations', st.annotations),
+          StatCard('▶', 'Total Runs', st.runs?.total,
+            st.runs?.total > 0
+              ? Math.round((st.runs.success / st.runs.total) * 100) + '% success'
+              : null),
+          StatCard('⏱', 'Avg Duration', fmtDuration(st.avgDurationMs),
+            st.totalDurationMs > 0 ? 'total ' + fmtDuration(st.totalDurationMs) : null),
+        ]),
+
+        m('h2.text-lg.font-semibold.text-gray-800.mb-4', 'Profiles'),
+        this.loading
+          ? m('div.flex.justify-center.py-16', spinner())
+          : this.list.length === 0
+            ? m(Empty, { icon: '🔍', title: 'No profiles yet', desc: 'Run sessionsnap capture <url> --profile <name> to get started' })
+            : m('div', { class: 'grid gap-4 sm:grid-cols-2 lg:grid-cols-3' },
+                this.list.map((p) =>
+                  m('a', {
+                    href: '#!/profiles/' + enc(p.name),
+                    class: 'block bg-white rounded-xl border border-gray-100 shadow-sm hover:shadow-md hover:border-indigo-200 transition-all p-5',
+                  }, [
+                    m('div', { class: 'flex items-center justify-between mb-3' }, [
+                      m('h3.font-semibold.text-gray-900', p.name),
+                      m('div', { class: 'flex items-center gap-1.5' }, [
+                        runnerBdg(p.runner),
+                        trashBtn(() => confirmDelete(
+                          'Delete profile "' + p.name + '" and all its data?',
+                          () => api.deleteProfile(p.name).then(() => { this.list = this.list.filter((x) => x.name !== p.name); }),
+                        ), 'Delete profile'),
+                      ]),
+                    ]),
+                    p.finalUrl && m('p', { class: 'text-xs text-gray-400 truncate mb-3' }, trunc(p.finalUrl, 55)),
+                    m('div', { class: 'flex items-center gap-3 text-xs text-gray-500 flex-wrap' }, [
+                      m('span', '🍪 ' + (p.cookies || 0)),
+                      m('span', '🔴 ' + (p.recordings || 0)),
+                      m('span', '📸 ' + (p.screenshots || 0)),
+                      p.fullscreen && m('span', '🖥'),
+                      p.lastRun && m('span', (p.lastRun.status === 'success' ? '✅' : '❌') + ' ' + timeSince(p.lastRun.completedAt)),
+                    ]),
+                    (p.updatedAt || p.capturedAt) &&
+                      m('p', { class: 'text-xs text-gray-400 mt-2' }, timeSince(p.updatedAt || p.capturedAt)),
+                  ]),
+                ),
+              ),
+      ]),
+    ]);
+  },
+};
+
+// ═══════════════════════════════════════════════════════════
+//  Profile Detail
+// ═══════════════════════════════════════════════════════════
+const ProfileDetail = {
+  profile: null,
+  recordings: [],
+  annotations: [],
+  runs: [],
+  tab: 'recordings',
+  loading: true,
+
+  oninit(vnode) {
+    const name = vnode.attrs.name;
+    this.loading = true;
+    this.tab = 'recordings';
+    Promise.all([
+      api.profile(name),
+      api.recordings(name),
+      api.annotations(name),
+      api.runs(name),
+    ]).then(([p, recs, anns, runs]) => {
+      this.profile = p;
+      this.recordings = recs;
+      this.annotations = anns;
+      this.runs = runs;
+      this.loading = false;
+    }).catch(() => { this.loading = false; });
+  },
+
+  view(vnode) {
+    const name = vnode.attrs.name;
+    const p = this.profile;
+    return m('div.min-h-full', [
+      m(Navbar),
+      m(Modal),
+      m('div', { class: 'max-w-6xl mx-auto px-6 py-8' }, [
+        m(Crumbs, { items: [{ href: '#!/', label: 'Dashboard' }, { label: name }] }),
+
+        this.loading
+          ? m('div.flex.justify-center.py-16', spinner())
+          : !p
+            ? m(Empty, { icon: '❌', title: 'Profile not found' })
+            : [
+                // ── Meta Card ──
+                m('div', { class: 'bg-white rounded-xl border border-gray-100 shadow-sm p-6 mb-6' }, [
+                  m('div', { class: 'flex items-center gap-3 mb-4 flex-wrap' }, [
+                    m('h2.text-xl.font-bold.text-gray-900', name),
+                    runnerBdg(p.meta?.runner),
+                    p.meta?.fullscreen && bdg('Fullscreen', 'amber'),
+                  ]),
+                  m('div', { class: 'grid gap-3 sm:grid-cols-2 lg:grid-cols-4 text-sm' }, [
+                    metaItem('Start URL', p.meta?.startUrl),
+                    metaItem('Final URL', p.meta?.finalUrl),
+                    metaItem('Captured', fmtDate(p.meta?.capturedAt)),
+                    metaItem('Updated', fmtDate(p.meta?.updatedAt)),
+                  ]),
+                  m('div', { class: 'flex gap-4 mt-4 text-sm text-gray-600 flex-wrap' }, [
+                    m('span', '🍪 ' + p.cookies + ' cookies'),
+                    m('span', '🌐 ' + p.origins + ' origins'),
+                    m('span', '📸 ' + (p.screenshots || []).length + ' screenshots'),
+                    m('span', '📌 ' + p.annotations + ' notes'),
+                    m('span', '▶ ' + (p.runCount || 0) + ' runs'),
+                  ]),
+                ]),
+
+                // ── Tabs ──
+                m('div', { class: 'flex gap-1 mb-4 border-b border-gray-200' }, [
+                  tabBtn('recordings', 'Recordings (' + this.recordings.length + ')', this),
+                  tabBtn('gallery', 'Gallery', this),
+                ]),
+
+                this.tab === 'recordings' && this.viewRecordings(name),
+                this.tab === 'gallery' && this.viewGallery(name, p),
+              ],
+      ]),
+    ]);
+  },
+
+  viewRecordings(profileName) {
+    if (this.recordings.length === 0) {
+      return m(Empty, { icon: '🔴', title: 'No recordings yet', desc: 'Run sessionsnap record --profile ' + profileName + ' to start recording' });
+    }
+    return m('div', { class: 'space-y-2' }, this.recordings.map((rec) => {
+      const recId = rec.name || rec.file;
+      const isNamed = rec.type === 'named';
+      // Find last run for this recording
+      const lastRun = [...this.runs].reverse().find((r) => r.recording === recId);
+
+      return m('a', {
+        href: '#!/profiles/' + enc(profileName) + '/recordings/' + enc(recId),
+        class: 'block bg-white rounded-lg border border-gray-100 hover:border-indigo-200 hover:shadow-sm transition-all p-4',
+      }, [
+        m('div', { class: 'flex items-center justify-between flex-wrap gap-2' }, [
+          m('div', { class: 'flex items-center gap-2 min-w-0' }, [
+            isNamed
+              ? m('span.font-semibold.text-gray-900', rec.name)
+              : m('span', { class: 'font-mono text-sm text-gray-600 truncate' }, rec.file),
+            isNamed && bdg('named', 'indigo'),
+            rec.hasSchema && bdg(rec.schemaFieldCount + ' fields', 'emerald'),
+          ]),
+          m('div', { class: 'flex items-center gap-2' }, [
+            m('span', { class: 'text-xs text-gray-500' }, rec.actionCount + ' actions'),
+            rec.createdAt && m('span', { class: 'text-xs text-gray-400' }, timeSince(rec.createdAt)),
+            lastRun && m('span', { class: 'text-xs' }, [
+              statusBdg(lastRun.status),
+              m('span', { class: 'text-gray-400 ml-1' }, fmtDuration(lastRun.durationMs)),
+            ]),
+            trashBtn(() => confirmDelete(
+              'Delete recording "' + recId + '"?',
+              () => api.deleteRecording(profileName, recId).then(() => {
+                this.recordings = this.recordings.filter((x) => (x.name || x.file) !== recId);
+              }),
+            ), 'Delete recording'),
+          ]),
+        ]),
+      ]);
+    }));
+  },
+
+  viewGallery(profileName, profile) {
+    // Merge annotations and standalone screenshots
+    const screenshots = (profile.screenshots || []);
+    const annotatedFiles = new Set(this.annotations.filter((a) => a.screenshotFile).map((a) => a.screenshotFile));
+
+    const items = [];
+
+    // Add annotations (with or without screenshots)
+    for (const ann of this.annotations) {
+      items.push({
+        type: 'annotation',
+        file: ann.screenshotFile || null,
+        annotation: ann,
+        timestamp: ann.timestamp || null,
+        id: ann.id,
+      });
+    }
+
+    // Add standalone screenshots (not linked to an annotation)
+    for (const file of screenshots) {
+      if (!annotatedFiles.has(file)) {
+        items.push({
+          type: 'screenshot',
+          file: file,
+          annotation: null,
+          timestamp: null,
+          id: file,
+        });
+      }
+    }
+
+    // Sort: newest first (items with timestamp first, then others)
+    items.sort((a, b) => {
+      const ta = a.timestamp ? new Date(a.timestamp).getTime() : 0;
+      const tb = b.timestamp ? new Date(b.timestamp).getTime() : 0;
+      return tb - ta;
+    });
+
+    if (items.length === 0) {
+      return m(Empty, { icon: '📸', title: 'Gallery is empty', desc: 'Use the toolbar in open/record commands to take screenshots and leave notes' });
+    }
+
+    return m('div', { class: 'grid gap-4 sm:grid-cols-2 lg:grid-cols-3' }, items.map((item) => {
+      const ann = item.annotation;
+      const hasImage = !!item.file;
+      const imgSrc = hasImage ? '/files/' + enc(profileName) + '/' + enc(item.file) : null;
+
+      return m('div', { class: 'bg-white rounded-lg border border-gray-100 overflow-hidden group relative' }, [
+        // Image or placeholder
+        hasImage
+          ? m('div', {
+              class: 'cursor-pointer',
+              onclick: () => Modal.open(imgSrc, item.file, ann ? ann.text : ''),
+            }, [
+              m('img', {
+                src: imgSrc,
+                class: 'w-full h-48 object-cover object-top group-hover:scale-105 transition-transform duration-300',
+                loading: 'lazy',
+                alt: item.file,
+              }),
+            ])
+          : ann && m('div', {
+              class: 'w-full h-48 bg-gray-50 flex items-center justify-center p-4',
+            }, m('p', { class: 'text-sm text-gray-500 text-center italic' }, '"' + trunc(ann.text, 120) + '"')),
+
+        // Badges overlay
+        m('div', { class: 'absolute top-2 left-2 flex gap-1' }, [
+          ann && bdg('Annotated', 'amber'),
+        ]),
+
+        // Delete button overlay
+        m('div', { class: 'absolute top-2 right-2 opacity-0 group-hover:opacity-100 transition' },
+          trashBtn(() => {
+            if (hasImage && item.type === 'screenshot') {
+              confirmDelete('Delete screenshot "' + item.file + '"?', () =>
+                api.deleteScreenshot(profileName, item.file).then(() => {
+                  profile.screenshots = (profile.screenshots || []).filter((f) => f !== item.file);
+                  m.redraw();
+                }),
+              );
+            } else if (item.type === 'annotation' && hasImage) {
+              confirmDelete('Delete screenshot "' + item.file + '"?', () =>
+                api.deleteScreenshot(profileName, item.file).then(() => {
+                  profile.screenshots = (profile.screenshots || []).filter((f) => f !== item.file);
+                  if (ann) ann.screenshotFile = null;
+                  m.redraw();
+                }),
+              );
+            }
+          }, 'Delete'),
+        ),
+
+        // Footer
+        m('div', { class: 'p-3' }, [
+          item.file && m('p', { class: 'text-xs text-gray-400 font-mono truncate' }, item.file),
+          ann && m('p', { class: 'text-sm text-gray-700 mt-1 line-clamp-2' }, ann.text),
+          ann && m('div', { class: 'flex items-center gap-2 mt-1 text-xs text-gray-400' }, [
+            m('span', '📍 (' + ann.x + ', ' + ann.y + ')'),
+            ann.timestamp && m('span', timeSince(ann.timestamp)),
+          ]),
+        ]),
+      ]);
+    }));
+  },
+};
+
+function metaItem(label, value) {
+  return m('div', [
+    m('span', { class: 'text-gray-400 block text-xs' }, label),
+    m('span', { class: 'text-gray-700 truncate block text-sm' }, trunc(value || '—', 60)),
+  ]);
+}
+
+function tabBtn(key, label, component) {
+  const active = component.tab === key;
+  return m('button', {
+    class: 'px-4 py-2 text-sm font-medium border-b-2 transition ' +
+      (active ? 'border-indigo-600 text-indigo-600' : 'border-transparent text-gray-500 hover:text-gray-700'),
+    onclick: () => { component.tab = key; },
+  }, label);
+}
+
+// ═══════════════════════════════════════════════════════════
+//  Recording Detail + Schema + Replay
+// ═══════════════════════════════════════════════════════════
+const RecordingDetail = {
+  schema: null,
+  runs: [],
+  loading: true,
+  error: null,
+
+  // Replay
+  rOpts: { speed: 1, headless: false, bail: false, visual: true, mock: false, locale: 'en', iterations: 1 },
+  rOutput: [],
+  rRunning: false,
+
+  // Mock preview
+  mockPrev: null,
+  mockLoading: false,
+
+  // Manual data
+  manual: {},
+  useManual: false,
+
+  // Schema editing
+  schemaEdited: false,
+  schemaSaving: false,
+
+  oninit(vnode) {
+    const { name, rec } = vnode.attrs;
+    this.loading = true;
+    this.error = null;
+    this.rOutput = [];
+    this.rRunning = false;
+    this.mockPrev = null;
+    this.mockLoading = false;
+    this.manual = {};
+    this.useManual = false;
+    this.schemaEdited = false;
+    this.runs = [];
+
+    Promise.all([
+      api.schema(name, rec).catch(() => null),
+      api.runs(name).catch(() => []),
+    ]).then(([schema, runs]) => {
+      this.schema = schema;
+      this.runs = (runs || []).filter((r) => r.recording === rec).reverse();
+      this.loading = false;
+      // Pre-fill manual data from original values
+      if (schema) {
+        for (const f of schema.fields || []) {
+          const key = f.name || f.label || f.selector;
+          if (key) this.manual[key] = f.originalValue || '';
+        }
+      }
+    }).catch((err) => {
+      this.error = (err && err.message) || 'Failed to load schema';
+      this.loading = false;
+    });
+  },
+
+  view(vnode) {
+    const { name, rec } = vnode.attrs;
+    return m('div.min-h-full', [
+      m(Navbar),
+      m(Modal),
+      m('div', { class: 'max-w-7xl mx-auto px-6 py-8' }, [
+        m(Crumbs, { items: [
+          { href: '#!/', label: 'Dashboard' },
+          { href: '#!/profiles/' + enc(name), label: name },
+          { label: rec },
+        ]}),
+        this.loading
+          ? m('div.flex.justify-center.py-16', spinner())
+          : m('div', { class: 'grid gap-6 lg:grid-cols-2' }, [
+              m('div', this.viewSchema(name, rec)),
+              m('div', this.viewReplay(name, rec)),
+            ]),
+      ]),
+    ]);
+  },
+
+  // ── Schema Table ──
+  viewSchema(profileName, recName) {
+    const schema = this.schema;
+    if (!schema || !schema.fields || schema.fields.length === 0) {
+      return m('div', { class: 'bg-white rounded-xl border border-gray-100 shadow-sm p-6' },
+        m(Empty, { icon: '📋', title: 'Schema is empty', desc: 'No input fields found in this recording' }),
+      );
+    }
+    return m('div', { class: 'bg-white rounded-xl border border-gray-100 shadow-sm' }, [
+      // Header
+      m('div', { class: 'px-6 py-4 border-b border-gray-100 flex items-center justify-between' }, [
+        m('h3.font-semibold.text-gray-900', 'Schema (' + schema.fields.length + ' fields)'),
+        m('div', { class: 'flex gap-2 items-center' }, [
+          schema.locale && m('span', { class: 'text-xs text-gray-400' }, 'Locale: ' + schema.locale),
+          this.schemaEdited && m('button', {
+            class: 'px-3 py-1.5 text-xs font-medium rounded-lg bg-indigo-600 text-white hover:bg-indigo-700 transition disabled:opacity-50',
+            disabled: this.schemaSaving,
+            onclick: () => this.doSaveSchema(profileName, recName),
+          }, this.schemaSaving ? 'Saving…' : '💾 Save'),
+        ]),
+      ]),
+      // Table
+      m('div', { class: 'overflow-x-auto' },
+        m('table.w-full.text-sm', [
+          m('thead',
+            m('tr', { class: 'bg-gray-50/80 text-left text-xs text-gray-500 uppercase tracking-wider' }, [
+              m('th.px-4.py-2.w-10', '#'),
+              m('th.px-4.py-2', 'Field'),
+              m('th.px-4.py-2.w-20', 'Type'),
+              m('th.px-4.py-2', 'Faker Method'),
+              m('th.px-4.py-2', 'Original Value'),
+            ]),
+          ),
+          m('tbody', schema.fields.map((f, i) =>
+            m('tr', { class: 'border-t border-gray-50 hover:bg-indigo-50/30 transition' }, [
+              m('td', { class: 'px-4 py-2.5 text-gray-400 tabular-nums' }, i + 1),
+              m('td.px-4.py-2\\.5', [
+                m('span.font-medium.text-gray-900', f.name || f.label || '(unnamed)'),
+                f.selector && m('p', {
+                  class: 'text-xs text-gray-400 font-mono truncate mt-0.5',
+                  style: 'max-width:220px',
+                  title: f.selector,
+                }, f.selector),
+              ]),
+              m('td.px-4.py-2\\.5',
+                f.type === 'file'   ? bdg('file', 'amber') :
+                f.type === 'select' ? bdg('select', 'purple') :
+                                      bdg(f.inputType || 'text', 'sky'),
+              ),
+              m('td.px-4.py-2\\.5',
+                f.type === 'file'
+                  ? m('span', { class: 'text-xs text-gray-400' }, '—')
+                  : m('input', {
+                      type: 'text',
+                      class: 'w-full px-2 py-1 text-xs rounded border border-gray-200 focus:border-indigo-400 focus:ring-1 focus:ring-indigo-100 outline-none transition font-mono',
+                      value: f.fakerMethod,
+                      oninput: (e) => { f.fakerMethod = e.target.value; this.schemaEdited = true; },
+                    }),
+              ),
+              m('td', {
+                class: 'px-4 py-2.5 text-xs text-gray-500 truncate',
+                style: 'max-width:150px',
+                title: f.type === 'file' ? (f.originalFileNames || []).join(', ') : (f.originalValue || ''),
+              }, f.type === 'file' ? (f.originalFileNames || []).join(', ') || '—' : (f.originalValue || '—')),
+            ]),
+          )),
+        ]),
+      ),
+    ]);
+  },
+
+  // ── Replay Panel ──
+  viewReplay(profileName, recName) {
+    const o = this.rOpts;
+    return m('div', { class: 'space-y-4' }, [
+      // Options Card
+      m('div', { class: 'bg-white rounded-xl border border-gray-100 shadow-sm p-6' }, [
+        m('h3', { class: 'font-semibold text-gray-900 mb-4' }, '▶ Replay'),
+
+        // Grid options
+        m('div', { class: 'grid gap-3 grid-cols-2 mb-4' }, [
+          formField('Speed', m('input', {
+            type: 'number', min: 0.1, max: 10, step: 0.5,
+            class: inputCls(), value: o.speed,
+            oninput: (e) => { o.speed = parseFloat(e.target.value) || 1; },
+          })),
+          formField('Iterations', m('input', {
+            type: 'number', min: 1, max: 100, step: 1,
+            class: inputCls(), value: o.iterations,
+            oninput: (e) => { o.iterations = parseInt(e.target.value) || 1; },
+          })),
+          formField('Locale', m('select', {
+            class: inputCls(), value: o.locale,
+            onchange: (e) => { o.locale = e.target.value; },
+          }, ['en','tr','de','fr','es','it','pt','ja','zh_CN','ko','ar','ru'].map(
+            (l) => m('option', { value: l }, l),
+          ))),
+        ]),
+
+        // Toggles
+        m('div', { class: 'flex flex-wrap gap-x-4 gap-y-2 mb-4' }, [
+          chk('Headless', o.headless, (v) => { o.headless = v; }),
+          chk('Bail', o.bail, (v) => { o.bail = v; }),
+          chk('Visual', o.visual, (v) => { o.visual = v; }),
+          chk('Mock', o.mock, (v) => { o.mock = v; }),
+        ]),
+
+        // ── Data Source ──
+        m('div', { class: 'border-t border-gray-100 pt-4 mt-2' }, [
+          m('div', { class: 'flex items-center justify-between mb-3' }, [
+            m('h4', { class: 'text-sm font-medium text-gray-700' }, 'Data Source'),
+            m('button', {
+              class: 'px-2.5 py-1 text-xs rounded-md transition font-medium ' +
+                (this.useManual
+                  ? 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200'
+                  : 'bg-gray-100 text-gray-600 hover:bg-gray-200'),
+              onclick: () => { this.useManual = !this.useManual; },
+            }, this.useManual ? '✏️ Manual Active' : '✏️ Manual Data'),
+          ]),
+
+          // Mock preview button
+          !this.useManual && m('button', {
+            class: 'w-full px-3 py-2 text-xs font-medium rounded-lg border border-gray-200 text-gray-700 hover:bg-gray-50 transition mb-3 disabled:opacity-50',
+            disabled: this.mockLoading,
+            onclick: () => this.doMockPreview(profileName, recName),
+          }, this.mockLoading ? '⏳ Generating…' : '🎲 Mock Data Preview'),
+
+          // Manual data form
+          this.useManual && this.schema && m('div', { class: 'space-y-2 mb-3 max-h-64 overflow-y-auto pr-1' },
+            (this.schema.fields || []).filter((f) => f.type !== 'file').map((f) => {
+              const key = f.name || f.label || f.selector;
+              return m('div', [
+                m('label', { class: 'text-xs text-gray-500 block mb-0.5' }, f.name || f.label || trunc(f.selector, 30)),
+                f.type === 'select' && f.options
+                  ? m('select', {
+                      class: inputCls(),
+                      value: this.manual[key] || '',
+                      onchange: (e) => { this.manual[key] = e.target.value; },
+                    }, [
+                      m('option', { value: '' }, '— Select —'),
+                      ...(f.options || []).map((op) => m('option', { value: op.value }, op.text || op.value)),
+                    ])
+                  : m('input', {
+                      type: f.inputType === 'email' ? 'email' : f.inputType === 'number' ? 'number' : 'text',
+                      class: inputCls(),
+                      placeholder: f.placeholder || f.originalValue || '',
+                      value: this.manual[key] || '',
+                      oninput: (e) => { this.manual[key] = e.target.value; },
+                    }),
+              ]);
+            }),
+          ),
+
+          // Mock preview results
+          this.mockPrev && !this.useManual && m('div', { class: 'bg-gray-50 rounded-lg p-3 text-xs space-y-1.5 mb-3 max-h-52 overflow-y-auto' }, [
+            m('p', { class: 'font-medium text-gray-700 mb-2' }, '🎲 Generated Values:'),
+            ...Object.entries(this.mockPrev).map(([idx, val]) => {
+              const field = (this.schema?.fields || []).find((f) => f.actionIndex === parseInt(idx));
+              const label = field ? (field.name || field.label || trunc(field.selector, 25)) : '#' + idx;
+              return m('div', { class: 'flex justify-between gap-2' }, [
+                m('span', { class: 'text-gray-500 truncate shrink-0' }, label),
+                m('span', { class: 'text-gray-900 font-mono truncate text-right' }, val.value || (val.filePaths || []).join(', ') || '—'),
+              ]);
+            }),
+          ]),
+        ]),
+
+        // ── Start Button ──
+        m('button', {
+          class: 'w-full py-2.5 rounded-lg font-medium text-sm transition mt-2 ' +
+            (this.rRunning
+              ? 'bg-gray-200 text-gray-400 cursor-not-allowed'
+              : 'bg-indigo-600 text-white hover:bg-indigo-700 shadow-sm hover:shadow'),
+          disabled: this.rRunning,
+          onclick: () => this.doReplay(profileName, recName),
+        }, this.rRunning ? '⏳ Running…' : '▶ Start Replay'),
+      ]),
+
+      // ── Console ──
+      (this.rOutput.length > 0 || this.rRunning) &&
+        m('div', { class: 'bg-slate-900 rounded-xl shadow-sm overflow-hidden' }, [
+          m('div', { class: 'px-4 py-2 bg-slate-800 flex items-center justify-between' }, [
+            m('div', { class: 'flex items-center gap-2' }, [
+              this.rRunning && m('span', { class: 'h-2 w-2 rounded-full bg-emerald-400 anim-pulse inline-block' }),
+              m('span', { class: 'text-xs text-slate-400' }, this.rRunning ? 'Running…' : 'Completed'),
+            ]),
+            m('button', {
+              class: 'text-xs text-slate-500 hover:text-slate-300 transition',
+              onclick: () => { this.rOutput = []; },
+            }, 'Clear'),
+          ]),
+          m('div', {
+            class: 'console-out p-4 text-xs leading-5 max-h-80 overflow-y-auto',
+            oncreate: (v) => { v.dom.scrollTop = v.dom.scrollHeight; },
+            onupdate: (v) => { v.dom.scrollTop = v.dom.scrollHeight; },
+          }, this.rOutput.map((line) =>
+            m('div', {
+              class: line.error ? 'text-rose-400' : line.cmd ? 'text-indigo-400' : 'text-slate-300',
+            }, line.text),
+          )),
+        ]),
+
+      // ── Run History ──
+      this.runs.length > 0 &&
+        m('div', { class: 'bg-white rounded-xl border border-gray-100 shadow-sm' }, [
+          m('div', { class: 'px-6 py-4 border-b border-gray-100' },
+            m('h3.font-semibold.text-gray-900', 'Run History (' + this.runs.length + ')'),
+          ),
+          m('div', { class: 'overflow-x-auto' },
+            m('table.w-full.text-sm', [
+              m('thead',
+                m('tr', { class: 'bg-gray-50/80 text-left text-xs text-gray-500 uppercase tracking-wider' }, [
+                  m('th.px-4.py-2', 'Date'),
+                  m('th.px-4.py-2', 'Status'),
+                  m('th.px-4.py-2', 'Duration'),
+                  m('th.px-4.py-2', 'Options'),
+                ]),
+              ),
+              m('tbody', this.runs.slice(0, 20).map((run) =>
+                m('tr', { class: 'border-t border-gray-50 hover:bg-gray-50/50 transition' }, [
+                  m('td', { class: 'px-4 py-2 text-gray-700' }, fmtDate(run.startedAt)),
+                  m('td.px-4.py-2', statusBdg(run.status)),
+                  m('td', { class: 'px-4 py-2 text-gray-600 tabular-nums' }, fmtDuration(run.durationMs)),
+                  m('td', { class: 'px-4 py-2 text-xs text-gray-400' }, [
+                    run.options?.speed && run.options.speed !== 1 ? 'speed:' + run.options.speed + ' ' : '',
+                    run.options?.headless ? 'headless ' : '',
+                    run.options?.mock ? 'mock ' : '',
+                    run.options?.iterations > 1 ? 'x' + run.options.iterations : '',
+                  ].filter(Boolean).join(', ') || '—'),
+                ]),
+              )),
+            ]),
+          ),
+        ]),
+    ]);
+  },
+
+  // ── Actions ──
+  async doSaveSchema(pName, rName) {
+    this.schemaSaving = true;
+    try {
+      await api.saveSchema(pName, rName, this.schema);
+      this.schemaEdited = false;
+    } catch (err) {
+      alert('Failed to save schema: ' + (err.message || err));
+    }
+    this.schemaSaving = false;
+  },
+
+  async doMockPreview(pName, rName) {
+    this.mockLoading = true;
+    this.mockPrev = null;
+    try {
+      const result = await api.mockPreview(pName, rName, this.rOpts.locale);
+      this.mockPrev = result.mockValues;
+    } catch (err) {
+      alert('Failed to generate mock data: ' + ((err && err.message) || err));
+    }
+    this.mockLoading = false;
+  },
+
+  async doReplay(pName, rName) {
+    this.rRunning = true;
+    this.rOutput = [];
+
+    const opts = { ...this.rOpts };
+    if (this.useManual) {
+      const data = {};
+      for (const [k, v] of Object.entries(this.manual)) {
+        if (v !== '') data[k] = v;
+      }
+      if (Object.keys(data).length > 0) opts.manualData = data;
+    }
+
+    await startReplay(pName, rName, opts,
+      (data) => { this.rOutput.push(data); },
+      (data) => {
+        const dur = data.durationMs ? ' (' + fmtDuration(data.durationMs) + ')' : '';
+        this.rOutput.push({
+          text: '\n' + (data.code === 0 ? '✅ Replay completed' + dur : '❌ Replay failed (code: ' + data.code + ')' + dur),
+          error: data.code !== 0,
+        });
+        this.rRunning = false;
+        // Refresh runs
+        api.runs(pName).then((runs) => {
+          this.runs = (runs || []).filter((r) => r.recording === rName).reverse();
+          m.redraw();
+        }).catch(() => {});
+      },
+    );
+  },
+};
+
+function formField(label, input) {
+  return m('div', [
+    m('label', { class: 'text-xs text-gray-500 block mb-1' }, label),
+    input,
+  ]);
+}
+
+function chk(label, value, onchange) {
+  return m('label', { class: 'flex items-center gap-1.5 cursor-pointer select-none' }, [
+    m('input[type=checkbox]', {
+      class: 'rounded border-gray-300 text-indigo-600 focus:ring-indigo-500 h-3.5 w-3.5',
+      checked: value,
+      onchange: (e) => onchange(e.target.checked),
+    }),
+    m('span', { class: 'text-xs text-gray-600' }, label),
+  ]);
+}
+
+// ═══════════════════════════════════════════════════════════
+//  Routes
+// ═══════════════════════════════════════════════════════════
+m.route(document.getElementById('app'), '/', {
+  '/':                                  Dashboard,
+  '/profiles/:name':                    ProfileDetail,
+  '/profiles/:name/recordings/:rec':    RecordingDetail,
+});
+
+</script>
+</body>
+</html>

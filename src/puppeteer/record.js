@@ -36,6 +36,7 @@ export async function record(url, { profile, recordName, fullscreen }) {
     autoStart: !!recordName,
     name: recordName || null,
     onStop,
+    profile,
   });
 
   console.log(`[sessionsnap] Navigating to: ${url}`);

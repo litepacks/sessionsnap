@@ -28,7 +28,18 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dirname } from 'node:path';
 
-import { getProfileDir, ensureProfileDir, saveSnapshot } from '../src/store.js';
+import {
+  getProfileDir,
+  ensureProfileDir,
+  saveSnapshot,
+  loadSnapshot,
+  saveRecordingMetadata,
+  saveActionsWithLabel,
+  loadRecordingsMetadata,
+  loadRecordingByName,
+  deleteProfile,
+} from '../src/store.js';
+import { closeDb } from '../src/db.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const CLI = join(__dirname, '..', 'bin', 'sessionsnap.js');
@@ -93,28 +104,30 @@ describe('E2E Pipeline', () => {
       ],
     });
 
-    // Recordings metadata
-    await writeFile(join(srcDir, 'recordings.json'), JSON.stringify({
-      'login-flow': { file: 'actions-login_flow.json', createdAt: '2026-02-12T10:01:00.000Z', actionCount: 4 },
-      'add-to-cart': { file: 'actions-add_to_cart.json', createdAt: '2026-02-12T10:02:00.000Z', actionCount: 6 },
-    }, null, 2), 'utf-8');
-
-    // Action files
-    await writeFile(join(srcDir, 'actions-login_flow.json'), JSON.stringify([
+    // Recordings + Actions via store functions
+    await saveActionsWithLabel(SRC, 'actions-login_flow.json', [
       { type: 'click', selector: '#email', tag: 'INPUT', x: 400, y: 300, timestamp: 1000 },
       { type: 'input', selector: '#email', value: 'admin@acmecorp.io', timestamp: 1500 },
       { type: 'input', selector: '#password', value: '********', timestamp: 2000 },
       { type: 'click', selector: 'button[type="submit"]', tag: 'BUTTON', x: 400, y: 450, timestamp: 2500 },
-    ], null, 2), 'utf-8');
+    ]);
+    await saveRecordingMetadata(SRC, 'login-flow', 'actions-login_flow.json', {
+      actionCount: 4,
+      createdAt: '2026-02-12T10:01:00.000Z',
+    });
 
-    await writeFile(join(srcDir, 'actions-add_to_cart.json'), JSON.stringify([
+    await saveActionsWithLabel(SRC, 'actions-add_to_cart.json', [
       { type: 'click', selector: '.product-card:first-child', tag: 'DIV', x: 200, y: 300, timestamp: 1000 },
       { type: 'hover', selector: '.add-btn', tag: 'BUTTON', x: 250, y: 350, timestamp: 1200 },
       { type: 'click', selector: '.add-btn', tag: 'BUTTON', x: 250, y: 350, timestamp: 1500 },
       { type: 'navigation', from: '/products', to: '/cart', timestamp: 2000 },
       { type: 'scroll', scrollX: 0, scrollY: 500, timestamp: 2500 },
       { type: 'click', selector: '#checkout', tag: 'BUTTON', x: 600, y: 800, timestamp: 3000 },
-    ], null, 2), 'utf-8');
+    ]);
+    await saveRecordingMetadata(SRC, 'add-to-cart', 'actions-add_to_cart.json', {
+      actionCount: 6,
+      createdAt: '2026-02-12T10:02:00.000Z',
+    });
 
     // Chrome session files (simulated)
     await writeFile(join(srcDir, 'Local State'), JSON.stringify({
@@ -164,9 +177,10 @@ describe('E2E Pipeline', () => {
   // ---- Teardown ----
   after(async () => {
     for (const p of [SRC, DST_STDIN, DST_FILE]) {
-      try { await rm(getProfileDir(p), { recursive: true }); } catch {}
+      try { await deleteProfile(p); } catch {}
     }
     try { await rm(ENC_FILE); } catch {}
+    await closeDb();
   });
 
   // =====================================================================
@@ -305,9 +319,8 @@ describe('E2E Pipeline', () => {
     });
 
     it('imported snapshot should have updated profile name', async () => {
-      const snapshot = JSON.parse(
-        await readFile(join(getProfileDir(DST_STDIN), 'snapshot.json'), 'utf-8')
-      );
+      // Read from store (DB) instead of disk
+      const snapshot = await loadSnapshot(DST_STDIN);
       assert.equal(snapshot.meta.profile, DST_STDIN, 'profile name should be updated');
       assert.equal(snapshot.cookies.length, 2, 'should have 2 cookies');
       assert.equal(snapshot.origins.length, 1, 'should have 1 origin');
@@ -342,20 +355,20 @@ describe('E2E Pipeline', () => {
     it('file-imported profile should be complete', async () => {
       const dstDir = getProfileDir(DST_FILE);
 
-      // Snapshot
-      const snapshot = JSON.parse(await readFile(join(dstDir, 'snapshot.json'), 'utf-8'));
+      // Snapshot (via store)
+      const snapshot = await loadSnapshot(DST_FILE);
       assert.equal(snapshot.meta.profile, DST_FILE);
       assert.equal(snapshot.cookies.length, 2);
 
-      // Recordings
-      const recordings = JSON.parse(await readFile(join(dstDir, 'recordings.json'), 'utf-8'));
+      // Recordings (via store)
+      const recordings = await loadRecordingsMetadata(DST_FILE);
       assert.ok(recordings['login-flow']);
 
-      // Actions
-      const actions = JSON.parse(await readFile(join(dstDir, 'actions-login_flow.json'), 'utf-8'));
+      // Actions (via store)
+      const actions = await loadRecordingByName(DST_FILE, 'login-flow');
       assert.equal(actions.length, 4);
 
-      // Chrome session files
+      // Chrome session files (still on disk)
       assert.ok(existsSync(join(dstDir, 'Default', 'Cookies')), 'Cookies restored');
       assert.ok(existsSync(join(dstDir, 'Default', 'Local Storage', 'leveldb', '000003.log')), 'LevelDB restored');
     });
@@ -428,12 +441,12 @@ describe('E2E Pipeline', () => {
       );
       assert.equal(importCode, 0);
 
-      // Verify and cleanup
-      const snapshot = JSON.parse(
-        await readFile(join(getProfileDir(tmpProfile), 'snapshot.json'), 'utf-8'),
-      );
+      // Verify using store
+      const snapshot = await loadSnapshot(tmpProfile);
       assert.equal(snapshot.cookies.length, 2);
-      await rm(getProfileDir(tmpProfile), { recursive: true }).catch(() => {});
+
+      // Clean up
+      try { await deleteProfile(tmpProfile); } catch {}
     });
   });
 });

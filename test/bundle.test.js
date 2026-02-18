@@ -1,12 +1,23 @@
-import { describe, it, beforeEach, afterEach } from 'node:test';
+import { describe, it, beforeEach, afterEach, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdir, writeFile, readFile, rm, access, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
 
-import { getProfileDir, ensureProfileDir, saveSnapshot, loadSnapshot } from '../src/store.js';
+import {
+  getProfileDir,
+  ensureProfileDir,
+  saveSnapshot,
+  loadSnapshot,
+  saveRecordingMetadata,
+  saveActionsWithLabel,
+  loadRecordingsMetadata,
+  loadRecordingByName,
+  deleteProfile,
+} from '../src/store.js';
 import { exportBundle, importBundle } from '../src/core/bundle.js';
 import { encrypt, decrypt } from '../src/core/cipher.js';
+import { closeDb } from '../src/db.js';
 
 // Unique profile names per run to avoid collisions
 const ts = Date.now();
@@ -43,26 +54,26 @@ describe('bundle integration', () => {
     };
     await saveSnapshot(SRC_PROFILE, snapshot);
 
-    // 2. Recordings metadata
-    await writeFile(join(srcDir, 'recordings.json'), JSON.stringify({
-      'login-flow': { file: 'actions-login_flow.json', createdAt: new Date().toISOString(), actionCount: 3 },
-      'checkout': { file: 'actions-checkout.json', createdAt: new Date().toISOString(), actionCount: 5 },
-    }, null, 2), 'utf-8');
-
-    // 3. Action files
-    await writeFile(join(srcDir, 'actions-login_flow.json'), JSON.stringify([
+    // 2. Recordings + Actions via store functions
+    await saveActionsWithLabel(SRC_PROFILE, 'actions-login_flow.json', [
       { type: 'click', selector: '#email', tag: 'INPUT', x: 100, y: 200, timestamp: Date.now() },
       { type: 'input', selector: '#email', value: 'user@test.com', timestamp: Date.now() },
       { type: 'click', selector: '#submit', tag: 'BUTTON', x: 200, y: 400, timestamp: Date.now() },
-    ], null, 2), 'utf-8');
+    ]);
+    await saveRecordingMetadata(SRC_PROFILE, 'login-flow', 'actions-login_flow.json', {
+      actionCount: 3,
+    });
 
-    await writeFile(join(srcDir, 'actions-checkout.json'), JSON.stringify([
+    await saveActionsWithLabel(SRC_PROFILE, 'actions-checkout.json', [
       { type: 'click', selector: '.cart-btn', tag: 'BUTTON', x: 50, y: 60, timestamp: Date.now() },
       { type: 'input', selector: '#card', value: '4242424242424242', timestamp: Date.now() },
       { type: 'click', selector: '#pay', tag: 'BUTTON', x: 300, y: 500, timestamp: Date.now() },
       { type: 'navigation', from: '/cart', to: '/confirmation', timestamp: Date.now() },
       { type: 'click', selector: '.done', tag: 'A', x: 400, y: 600, timestamp: Date.now() },
-    ], null, 2), 'utf-8');
+    ]);
+    await saveRecordingMetadata(SRC_PROFILE, 'checkout', 'actions-checkout.json', {
+      actionCount: 5,
+    });
 
     // 4. Chrome session files (simulated binary data)
     // -- Local State (JSON)
@@ -107,12 +118,15 @@ describe('bundle integration', () => {
     await writeFile(join(lsDir, 'LOCK'), '', 'utf-8');
   });
 
-  // ---- Teardown: remove both profiles ----
+  // ---- Teardown: remove both profiles (DB + filesystem) ----
   afterEach(async () => {
     for (const p of [SRC_PROFILE, DST_PROFILE]) {
-      const dir = getProfileDir(p);
-      try { await rm(dir, { recursive: true }); } catch {}
+      try { await deleteProfile(p); } catch {}
     }
+  });
+
+  after(async () => {
+    await closeDb();
   });
 
   // ===========================================================================
@@ -192,24 +206,24 @@ describe('bundle integration', () => {
 
       const dstDir = getProfileDir(DST_PROFILE);
 
-      // Snapshot restored
+      // Snapshot restored (via store)
       const snapshot = await loadSnapshot(DST_PROFILE);
       assert.equal(snapshot.meta.profile, DST_PROFILE, 'should update profile name');
       assert.equal(snapshot.cookies.length, 2);
       assert.equal(snapshot.origins.length, 1);
 
-      // Recordings restored
-      const recordings = JSON.parse(await readFile(join(dstDir, 'recordings.json'), 'utf-8'));
+      // Recordings restored (via store)
+      const recordings = await loadRecordingsMetadata(DST_PROFILE);
       assert.ok(recordings['login-flow']);
       assert.ok(recordings['checkout']);
 
-      // Actions restored
-      const loginActions = JSON.parse(await readFile(join(dstDir, 'actions-login_flow.json'), 'utf-8'));
+      // Actions restored (via store)
+      const loginActions = await loadRecordingByName(DST_PROFILE, 'login-flow');
       assert.equal(loginActions.length, 3);
-      const checkoutActions = JSON.parse(await readFile(join(dstDir, 'actions-checkout.json'), 'utf-8'));
+      const checkoutActions = await loadRecordingByName(DST_PROFILE, 'checkout');
       assert.equal(checkoutActions.length, 5);
 
-      // Chrome session files restored
+      // Chrome session files restored (still on disk)
       assert.ok(existsSync(join(dstDir, 'Local State')), 'Local State should exist');
       assert.ok(existsSync(join(dstDir, 'Default', 'Cookies')), 'Cookies should exist');
       assert.ok(existsSync(join(dstDir, 'Default', 'Preferences')), 'Preferences should exist');
@@ -276,7 +290,7 @@ describe('bundle integration', () => {
       // Import into destination profile
       await importBundle(DST_PROFILE, restored);
 
-      // Verify everything is intact
+      // Verify everything is intact (via store)
       const snapshot = await loadSnapshot(DST_PROFILE);
       assert.equal(snapshot.cookies.length, 2);
       assert.equal(snapshot.cookies[0].name, 'session_token');
@@ -284,7 +298,7 @@ describe('bundle integration', () => {
 
       const dstDir = getProfileDir(DST_PROFILE);
 
-      // Verify Chrome session files were restored correctly
+      // Verify Chrome session files were restored correctly (still on disk)
       const cookiesDb = await readFile(join(dstDir, 'Default', 'Cookies'));
       assert.ok(cookiesDb.toString().startsWith('SQLite format 3'), 'Cookies DB should be intact');
 

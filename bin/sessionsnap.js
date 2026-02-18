@@ -7,6 +7,7 @@ import { getProfileDir, loadSnapshot, loadActions, listProfiles, listActionFiles
 import { encrypt, decrypt } from '../src/core/cipher.js';
 import { exportBundle, importBundle } from '../src/core/bundle.js';
 import { extractSchema } from '../src/core/schema.js';
+import { closeDb } from '../src/db.js';
 
 const program = new Command();
 
@@ -117,9 +118,11 @@ program
           const dir = getProfileDir(name);
           const files = await readdir(dir);
           entry.screenshots = files.filter((f) => f.endsWith('.png')).length;
-          const actionFiles = files.filter((f) => f.startsWith('actions-') && f.endsWith('.json'));
+        } catch { entry.screenshots = 0; }
+        try {
+          const actionFiles = await listActionFiles(name);
           entry.recordings = actionFiles.length;
-        } catch { entry.screenshots = 0; entry.recordings = 0; }
+        } catch { entry.recordings = 0; }
         result.push(entry);
       }
       console.log(JSON.stringify(result, null, 2));
@@ -152,12 +155,12 @@ program
       }
       try {
         const dir = getProfileDir(name);
-        const files = await readdir(dir);
-        const screenshots = files.filter((f) => f.endsWith('.png')).length;
-        const recordings = files.filter((f) => f.startsWith('actions-') && f.endsWith('.json')).length;
+        const dirFiles = await readdir(dir).catch(() => []);
+        const screenshots = dirFiles.filter((f) => f.endsWith('.png')).length;
+        const recFiles = await listActionFiles(name).catch(() => []);
         const extras = [];
         if (screenshots > 0) extras.push(`📸 ${screenshots}`);
-        if (recordings > 0) extras.push(`🔴 ${recordings}`);
+        if (recFiles.length > 0) extras.push(`🔴 ${recFiles.length}`);
         if (extras.length > 0) line += `  ${c.magenta(extras.join('  '))}`;
       } catch { /* no dir */ }
       console.log(line);
@@ -207,12 +210,13 @@ program
       return;
     }
 
-    const dir = getProfileDir(opts.profile);
     const entries = [];
 
     for (const file of files) {
-      const raw = await readFile(join(dir, file), 'utf-8');
-      const actions = JSON.parse(raw);
+      let actions = [];
+      try {
+        actions = await loadActions(opts.profile, file);
+      } catch { /* empty or missing */ }
       const count = Array.isArray(actions) ? actions.length : 0;
 
       // Check if this file has a name in metadata
@@ -294,8 +298,8 @@ program
     }
 
     try {
-      const files = await readdir(dir);
-      const screenshots = files.filter((f) => f.endsWith('.png')).sort();
+      const dirFiles = await readdir(dir).catch(() => []);
+      const screenshots = dirFiles.filter((f) => f.endsWith('.png')).sort();
       if (screenshots.length > 0) {
         console.log(`Screenshots:`);
         for (const s of screenshots) {
@@ -304,8 +308,12 @@ program
       } else {
         console.log(`Screenshots:  (none)`);
       }
+    } catch {
+      console.log(`Screenshots:  (directory not found)`);
+    }
 
-      const recordings = files.filter((f) => f.startsWith('actions-') && f.endsWith('.json')).sort();
+    try {
+      const recordings = await listActionFiles(opts.profile);
       if (recordings.length > 0) {
         console.log(`Recordings:`);
         for (const r of recordings) {
@@ -315,7 +323,6 @@ program
         console.log(`Recordings:   (none)`);
       }
     } catch {
-      console.log(`Screenshots:  (directory not found)`);
       console.log(`Recordings:   (directory not found)`);
     }
 
@@ -636,6 +643,21 @@ program
   });
 
 program
+  .command('ui')
+  .description('Launch the SessionSnap web dashboard')
+  .option('--port <port>', 'Port number (random if not specified)', parseInt)
+  .option('--no-browser', 'Do not open the browser automatically')
+  .action(async (opts) => {
+    try {
+      const { startServer } = await import('../src/ui/server.js');
+      await startServer({ port: opts.port, noBrowser: opts.browser === false });
+    } catch (err) {
+      console.error(`[sessionsnap] Error: ${err.message}`);
+      process.exit(1);
+    }
+  });
+
+program
   .command('replay')
   .description('Replay previously recorded actions on a saved session')
   .option('--runner <runner>', 'Browser runner: puppeteer or playwright (auto-detected from profile)')
@@ -825,5 +847,10 @@ async function resolveRunner(profile, explicitRunner) {
 
   return explicitRunner;
 }
+
+// Clean up DB connections after each command so the process can exit
+program.hook('postAction', async () => {
+  await closeDb();
+});
 
 program.parse();

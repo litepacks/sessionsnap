@@ -19,6 +19,9 @@ Designed for test automation, QA workflows, and internal tooling — without scr
 - **Interactive recording** — On-page overlay UI with start/stop controls and named recordings
 - **Named recordings** — Save recordings with names, replay by name
 - **Action replay** — Replay recorded actions with configurable speed and visual cursor
+- **Parametric replay** — Feed mock data (FakerJS) or custom data (CSV/JSON) into input fields during replay
+- **Schema extraction** — Auto-detect input fields and infer data types for mock generation
+- **File upload replay** — Programmatically upload files during replay (Puppeteer + Playwright)
 - **Desktop viewport** — 1440×900 default for realistic rendering
 - **Dual runner support** — Puppeteer (via puppeteer-core) and Playwright (optional)
 - **Works for any website** — SaaS dashboards, admin panels, internal tools
@@ -274,6 +277,125 @@ Shows all annotations with note text, URL, coordinates, age, and linked screensh
      https://app.acmecorp.io/login  (380, 250)  input[name="email"]
      📸 annotation-ann_1739...-2026-02-12T....png
 ```
+
+### `schema` — Extract field schema from a recording
+
+Analyses a recording to extract input field metadata and infer data types for parametric replay:
+
+```bash
+sessionsnap schema --profile <name> --name <recording-name> [--locale <locale>] [--json]
+```
+
+The schema is automatically generated when a recording stops. You can also run it manually to regenerate or inspect:
+
+```bash
+# Extract and display schema
+sessionsnap schema --profile acme --name checkout-flow
+
+# Output:
+# [sessionsnap] Schema for "checkout-flow" (5 fields, locale: en):
+#
+#   1. [text] firstName  person.firstName
+#      selector: #firstName
+#      label: "First Name"
+#      original: "Ahmet"
+#      constraints: {"required":true}
+#
+#   2. [email] email  internet.email
+#      selector: #email
+#      original: "ahmet@test.com"
+#
+#   3. [select] city  helpers.arrayElement
+#      selector: select[name="city"]
+#      options: 2 choice(s)
+
+# Export as JSON for editing
+sessionsnap schema --profile acme --name checkout-flow --json > schema.json
+```
+
+The schema JSON is saved at `~/.sessionsnap/profiles/<profile>/schema-<name>.json` and can be edited manually to fine-tune faker methods, add file paths, or adjust constraints.
+
+### Parametric Replay (Mock Data)
+
+Replay recordings with **random mock data** (FakerJS) or **custom data** (CSV/JSON) instead of the original values:
+
+```bash
+# Mock data with FakerJS (random values each run)
+sessionsnap replay --profile acme --name checkout-flow --mock
+
+# Turkish locale for realistic Turkish names/addresses
+sessionsnap replay --profile acme --name checkout-flow --mock --locale tr
+
+# Run 5 iterations with different random data each time
+sessionsnap replay --profile acme --name checkout-flow --mock --iterations 5
+
+# Custom data from a JSON file
+sessionsnap replay --profile acme --name checkout-flow --data ./users.json
+
+# Custom data from a CSV file
+sessionsnap replay --profile acme --name checkout-flow --data ./users.csv
+
+# Data file + iterations (rows cycle: 1,2,3,1,2,3,...)
+sessionsnap replay --profile acme --name checkout-flow --data ./users.csv --iterations 10
+```
+
+#### How it works
+
+1. **Schema extraction** — When a recording stops, the tool automatically analyses all `input`, `select`, and `file` actions to infer field types using a priority chain:
+   - `inputType` direct mapping (`email` → `internet.email`, `tel` → `phone.number`)
+   - `autocomplete` attribute (`given-name` → `person.firstName`)
+   - `name` / `placeholder` / `label` keyword heuristics (`firstName` → `person.firstName`)
+   - Value pattern analysis (email regex, phone regex, URL pattern)
+   - Fallback: `lorem.word()`
+
+2. **Mock generation** — FakerJS generates random values matching each field's detected type, respecting locale and constraints (minLength, maxLength, etc.)
+
+3. **Value override** — During replay, input/select values are replaced with mock values. The original recording logic (click, navigate, scroll, etc.) is preserved.
+
+#### Custom Data Files
+
+**JSON format** — Array of objects keyed by field `name`:
+
+```json
+[
+  { "firstName": "Mehmet", "email": "mehmet@firma.com", "city": "34" },
+  { "firstName": "Ayse", "email": "ayse@firma.com", "city": "06" }
+]
+```
+
+**CSV format** — Header row matches field `name`:
+
+```csv
+firstName,email,city
+Mehmet,mehmet@firma.com,34
+Ayse,ayse@firma.com,06
+```
+
+Field matching priority: `name` attribute → `selector`'s `name=` → `label` text (case-insensitive).
+
+#### File Upload Support
+
+File inputs can be replayed with mock/custom data. In the schema JSON, set `filePaths`:
+
+```json
+{
+  "actionIndex": 12,
+  "type": "file",
+  "name": "resume",
+  "filePaths": ["./test-files/resume.pdf"]
+}
+```
+
+In custom data files, specify file paths per row:
+
+```json
+[
+  { "firstName": "Mehmet", "resume": "./files/cv-mehmet.pdf" },
+  { "firstName": "Ayse", "resume": "./files/cv-ayse.pdf" }
+]
+```
+
+CSV with multiple files (pipe-separated): `./a.jpg|./b.jpg`
 
 ## QA Toolbar
 
@@ -892,6 +1014,8 @@ sequenceDiagram
   Recorder->>Disk: Write actions-checkout_flow.json
   Recorder->>Store: saveRecordingMetadata
   Store->>Disk: Update recordings.json
+  Recorder->>Recorder: extractSchema(actions)
+  Recorder->>Disk: Write schema-checkout_flow.json (auto)
 
   Note over User,Disk: ── REPLAY PHASE ──
 
@@ -924,6 +1048,28 @@ sequenceDiagram
   Runner->>Store: saveScreenshot(replay-*.png)
   Runner->>Browser: browser.close()
   CLI-->>User: Replay finished ✓
+
+  Note over User,Disk: ── PARAMETRIC REPLAY (--mock / --data) ──
+
+  User->>CLI: sessionsnap replay --name "checkout-flow" --mock --locale tr
+  CLI->>Store: loadSchema("acme", "checkout-flow")
+  Store-->>CLI: schema (field types + faker methods)
+  CLI->>CLI: FakerFill.generate(schema, locale=tr)
+  CLI-->>CLI: mockValues {actionIndex → {value}}
+  CLI->>Runner: replay(actions, {mockValues})
+  Runner->>Replayer: replayActions(page, actions, {mockValues})
+  
+  loop Each action
+    alt input/select with mockValues[i]
+      Replayer->>Browser: type(mockValue) instead of original
+      Replayer-->>CLI: 🎲 Mock: #email → "baydar@gmail.com"
+    else file with mockValues[i].filePaths
+      Replayer->>Browser: uploadFile(filePaths)
+      Replayer-->>CLI: 📎 Uploading 1 file(s) to input[name="resume"]
+    else other actions
+      Replayer->>Browser: execute as normal
+    end
+  end
 ```
 
 ### Storage Structure
@@ -1048,7 +1194,10 @@ sessionsnap/
       heuristics.js         # Login detection logic (URL + cookie polling)
       toolbar.js            # QA toolbar: screenshot + annotation injection
       recorder.js           # Recording controls + action capture + writeFileSync
-      replayer.js           # Replay engine for recorded actions
+      replayer.js           # Replay engine for recorded actions + mock value override
+      schema.js             # Schema extraction from recordings (field types + faker mapping)
+      faker-fill.js         # FakerJS mock data generation from schema
+      data-loader.js        # Custom CSV/JSON data loading + field matching
       doctor.js             # Session health checks (HTTP, redirect, cookies, content)
       cipher.js             # AES-256-GCM encrypt/decrypt (node:crypto)
       bundle.js             # Profile JSON bundling for export/import

@@ -3,9 +3,10 @@
 import { Command } from 'commander';
 import { readdir, readFile, writeFile, access } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import { getProfileDir, loadSnapshot, loadActions, listProfiles, listActionFiles, deleteProfile, loadRecordingByName, listNamedRecordings, loadAnnotations } from '../src/store.js';
+import { getProfileDir, loadSnapshot, loadActions, listProfiles, listActionFiles, deleteProfile, loadRecordingByName, listNamedRecordings, loadAnnotations, saveSchema, loadSchema } from '../src/store.js';
 import { encrypt, decrypt } from '../src/core/cipher.js';
 import { exportBundle, importBundle } from '../src/core/bundle.js';
+import { extractSchema } from '../src/core/schema.js';
 
 const program = new Command();
 
@@ -588,6 +589,53 @@ program
   });
 
 program
+  .command('schema')
+  .description('Extract or display field schema from a recording for parametric replay')
+  .requiredOption('--profile <name>', 'Profile name')
+  .requiredOption('--name <recordingName>', 'Recording name')
+  .option('--locale <locale>', 'Default locale hint (e.g. tr, en, de)', 'en')
+  .option('--json', 'Output as JSON')
+  .action(async (opts) => {
+    try {
+      // Check if schema already exists
+      let schema = await loadSchema(opts.profile, opts.name);
+      if (!schema) {
+        // Extract from recording
+        const actions = await loadRecordingByName(opts.profile, opts.name);
+        schema = extractSchema(actions, opts.name, { locale: opts.locale });
+        await saveSchema(opts.profile, opts.name, schema);
+        console.log(`[sessionsnap] Schema extracted: ${schema.fields.length} field(s)`);
+      } else {
+        console.log(`[sessionsnap] Loaded existing schema: ${schema.fields.length} field(s)`);
+      }
+
+      if (opts.json) {
+        console.log(JSON.stringify(schema, null, 2));
+      } else {
+        const c = { bold: (s) => `\x1b[1m${s}\x1b[0m`, dim: (s) => `\x1b[2m${s}\x1b[0m`, cyan: (s) => `\x1b[36m${s}\x1b[0m`, magenta: (s) => `\x1b[35m${s}\x1b[0m`, green: (s) => `\x1b[32m${s}\x1b[0m`, yellow: (s) => `\x1b[33m${s}\x1b[0m` };
+        console.log(`\n${c.bold(`[sessionsnap] Schema for "${opts.name}" (${schema.fields.length} fields, locale: ${schema.locale}):`)}\n`);
+        for (let i = 0; i < schema.fields.length; i++) {
+          const f = schema.fields[i];
+          const num = c.dim(`${i + 1}.`);
+          const typeBadge = f.type === 'file' ? c.yellow('[file]') : f.type === 'select' ? c.magenta('[select]') : c.cyan(`[${f.inputType || 'text'}]`);
+          const nameStr = f.name ? c.bold(f.name) : c.dim('(unnamed)');
+          console.log(`  ${num} ${typeBadge} ${nameStr}  ${c.green(f.fakerMethod || '—')}`);
+          console.log(`     ${c.dim(`selector: ${f.selector}`)}`);
+          if (f.label) console.log(`     ${c.dim(`label: "${f.label}"`)}`);
+          if (f.originalValue) console.log(`     ${c.dim(`original: "${f.originalValue}"`)}`);
+          if (f.originalFileNames?.length) console.log(`     ${c.dim(`files: ${f.originalFileNames.join(', ')}`)}`);
+          if (f.constraints) console.log(`     ${c.dim(`constraints: ${JSON.stringify(f.constraints)}`)}`);
+          if (f.options) console.log(`     ${c.dim(`options: ${f.options.length} choice(s)`)}`);
+          console.log();
+        }
+      }
+    } catch (err) {
+      console.error(`[sessionsnap] Error: ${err.message}`);
+      process.exit(1);
+    }
+  });
+
+program
   .command('replay')
   .description('Replay previously recorded actions on a saved session')
   .option('--runner <runner>', 'Browser runner: puppeteer or playwright (auto-detected from profile)')
@@ -598,9 +646,16 @@ program
   .option('--headless', 'Run in headless mode')
   .option('--bail', 'Stop replay immediately on first failure (fail fast)')
   .option('--visual', 'Show a visual mouse cursor during replay')
+  .option('--mock', 'Use FakerJS to generate random mock data for input fields')
+  .option('--data <file>', 'Use a custom CSV/JSON file as data source for input fields')
+  .option('--locale <locale>', 'FakerJS locale (e.g. tr, en, de)', 'en')
+  .option('--iterations <n>', 'Number of replay iterations', parseInt)
   .action(async (opts) => {
     try {
       const runner = await resolveRunner(opts.profile, opts.runner);
+
+      // Determine recording name (required for mock/data)
+      const recordingName = opts.name || null;
 
       let actions;
       if (opts.name) {
@@ -610,20 +665,73 @@ program
       }
       console.log(`[sessionsnap] Loaded ${actions.length} actions.`);
 
-      const replayOpts = {
-        profile: opts.profile,
-        speed: opts.speed,
-        headed: !opts.headless,
-        bail: opts.bail || false,
-        visual: opts.visual || false,
-      };
+      // --- Resolve mock values ---
+      let mockValuesList = [null]; // default: single run, no mock
+      let iterations = opts.iterations || 1;
 
-      if (runner === 'puppeteer') {
-        const { replay } = await import('../src/puppeteer/replay.js');
-        await replay(actions, replayOpts);
-      } else {
-        const { replay } = await import('../src/playwright/replay.js');
-        await replay(actions, replayOpts);
+      if (opts.mock || opts.data) {
+        if (!recordingName) {
+          throw new Error('--name is required when using --mock or --data. Use: replay --name <name> --mock');
+        }
+
+        // Ensure schema exists
+        let schema = await loadSchema(opts.profile, recordingName);
+        if (!schema) {
+          console.log('[sessionsnap] No schema found, extracting from recording...');
+          schema = extractSchema(actions, recordingName, { locale: opts.locale });
+          await saveSchema(opts.profile, recordingName, schema);
+          console.log(`[sessionsnap] Schema extracted: ${schema.fields.length} field(s)`);
+        }
+
+        if (opts.data) {
+          // Custom data file
+          const { loadAndMatchData } = await import('../src/core/data-loader.js');
+          mockValuesList = await loadAndMatchData(opts.data, schema);
+          if (!opts.iterations) {
+            iterations = mockValuesList.length;
+          }
+        } else {
+          // FakerJS mock
+          const { generateMockValues } = await import('../src/core/faker-fill.js');
+          // Generate one set per iteration
+          const count = opts.iterations || 1;
+          mockValuesList = [];
+          for (let n = 0; n < count; n++) {
+            mockValuesList.push(await generateMockValues(schema, { locale: opts.locale }));
+          }
+          iterations = count;
+        }
+      }
+
+      // --- Run replay iterations ---
+      for (let iter = 0; iter < iterations; iter++) {
+        // Cycle through data rows if iterations > rows
+        const mockValues = mockValuesList[iter % mockValuesList.length] || null;
+
+        if (iterations > 1) {
+          console.log(`\n[sessionsnap] ═══ Iteration ${iter + 1}/${iterations} ═══`);
+        }
+
+        const replayOpts = {
+          profile: opts.profile,
+          speed: opts.speed,
+          headed: !opts.headless,
+          bail: opts.bail || false,
+          visual: opts.visual || false,
+          mockValues,
+        };
+
+        if (runner === 'puppeteer') {
+          const { replay } = await import('../src/puppeteer/replay.js');
+          await replay(actions, replayOpts);
+        } else {
+          const { replay } = await import('../src/playwright/replay.js');
+          await replay(actions, replayOpts);
+        }
+      }
+
+      if (iterations > 1) {
+        console.log(`\n[sessionsnap] All ${iterations} iterations completed.`);
       }
     } catch (err) {
       console.error(`[sessionsnap] Error: ${err.message}`);

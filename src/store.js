@@ -235,3 +235,29 @@ export async function deleteAnnotation(profile, id) {
   await writeFile(filePath, JSON.stringify(filtered, null, 2), 'utf-8');
   return filePath;
 }
+
+// --- Schema ---
+
+export function getSchemaPath(profile, recordingName) {
+  const safeName = recordingName.replace(/[^a-zA-Z0-9_-]/g, '_');
+  return join(getProfileDir(profile), `schema-${safeName}.json`);
+}
+
+export async function saveSchema(profile, recordingName, schema) {
+  await ensureProfileDir(profile);
+  const filePath = getSchemaPath(profile, recordingName);
+  await writeFile(filePath, JSON.stringify(schema, null, 2), 'utf-8');
+  console.log(`[sessionsnap] Schema saved: ${filePath}`);
+  return filePath;
+}
+
+export async function loadSchema(profile, recordingName) {
+  const filePath = getSchemaPath(profile, recordingName);
+  try {
+    await access(filePath);
+  } catch {
+    return null;
+  }
+  const raw = await readFile(filePath, 'utf-8');
+  return JSON.parse(raw);
+}

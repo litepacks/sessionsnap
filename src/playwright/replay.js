@@ -4,7 +4,7 @@ import { collectPlaywrightState } from '../core/snapshot.js';
 import { updateAndSaveSnapshot, waitForNetworkIdle } from '../core/lifecycle.js';
 import { launchContext } from './browser.js';
 
-export async function replay(actionsData, { profile, speed, headed, bail, visual }) {
+export async function replay(actionsData, { profile, speed, headed, bail, visual, mockValues }) {
   // Verify snapshot exists
   await loadSnapshot(profile);
 
@@ -27,7 +27,7 @@ export async function replay(actionsData, { profile, speed, headed, bail, visual
     await page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
   }
 
-  const result = await replayActions(page, actionsData, { runner: 'playwright', speed, bail, visual });
+  const result = await replayActions(page, actionsData, { runner: 'playwright', speed, bail, visual, mockValues });
 
   await waitForNetworkIdle(page, 'playwright');
   await saveScreenshot(page, profile, 'replay');

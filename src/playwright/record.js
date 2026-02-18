@@ -1,9 +1,10 @@
-import { loadSnapshot, saveScreenshot, saveRecordingMetadata } from '../store.js';
+import { loadSnapshot, saveScreenshot, saveRecordingMetadata, saveSchema } from '../store.js';
 import { setupRecorder } from '../core/recorder.js';
 import { injectToolbar } from '../core/toolbar.js';
 import { collectPlaywrightState } from '../core/snapshot.js';
 import { onTabClose, updateAndSaveSnapshot, waitForNetworkIdle } from '../core/lifecycle.js';
 import { launchContext } from './browser.js';
+import { extractSchema } from '../core/schema.js';
 
 export async function record(url, { profile, recordName, fullscreen }) {
   // Verify snapshot exists
@@ -19,6 +20,16 @@ export async function record(url, { profile, recordName, fullscreen }) {
     await saveRecordingMetadata(profile, name, fileName, {
       actionCount: actions.length,
     });
+    // Auto-extract schema for parametric replay
+    try {
+      const schema = extractSchema(actions, name);
+      if (schema.fields.length > 0) {
+        await saveSchema(profile, name, schema);
+        console.log(`[sessionsnap] 📋 Auto-extracted schema: ${schema.fields.length} field(s)`);
+      }
+    } catch (err) {
+      console.log(`[sessionsnap] Schema extraction skipped: ${err.message}`);
+    }
   };
 
   const recorder = await setupRecorder(page, 'playwright', userDataDir, {

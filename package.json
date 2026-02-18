@@ -17,6 +17,9 @@
     "css-selector-generator": "^3.8.0",
     "puppeteer-core": "^24.2.1"
   },
+  "optionalDependencies": {
+    "@faker-js/faker": "^9.9.0"
+  },
   "peerDependencies": {
     "playwright": ">=1.40.0"
   },

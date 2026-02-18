@@ -123,15 +123,17 @@ async function resolveActionCoords(page, action) {
  * @param {number} [options.speed=1] - Playback speed multiplier (2 = 2x faster)
  * @param {boolean} [options.visual=false] - Show a visual mouse cursor during replay
  * @param {function} [options.onAction] - Callback after each action: (action, index, total) => void
+ * @param {Object.<number, {value?: string, filePaths?: string[]}>} [options.mockValues] - Override values keyed by action index
  */
-export async function replayActions(page, actions, { runner, speed = 1, bail = false, visual = false, onAction } = {}) {
+export async function replayActions(page, actions, { runner, speed = 1, bail = false, visual = false, onAction, mockValues } = {}) {
   if (!actions || actions.length === 0) {
     console.log('[sessionsnap] No actions to replay.');
     return;
   }
 
+  const hasMock = mockValues && Object.keys(mockValues).length > 0;
   const baseDelay = DEFAULT_ACTION_DELAY / speed;
-  console.log(`[sessionsnap] Replaying ${actions.length} actions (speed: ${speed}x${bail ? ', bail on failure' : ''}${visual ? ', visual cursor' : ''})...`);
+  console.log(`[sessionsnap] Replaying ${actions.length} actions (speed: ${speed}x${bail ? ', bail on failure' : ''}${visual ? ', visual cursor' : ''}${hasMock ? ', mock data' : ''})...`);
 
   // Inject visual cursor if enabled
   if (visual) {
@@ -154,7 +156,7 @@ export async function replayActions(page, actions, { runner, speed = 1, bail = f
       
       // Execute mousemove immediately (no delay, no visual cursor update for each move)
       try {
-        await executeAction(page, action, runner);
+        await executeAction(page, action, runner, null);
         if (onAction) onAction(action, i, actions.length);
         
         // Update visual cursor only every 5 mousemoves to reduce lag
@@ -263,7 +265,9 @@ export async function replayActions(page, actions, { runner, speed = 1, bail = f
     }
 
     try {
-      await executeAction(page, action, runner);
+      // Pass mock override for this action index if available
+      const override = hasMock ? (mockValues[i] || null) : null;
+      await executeAction(page, action, runner, override);
       
       // After navigation, ensure page is fully loaded before continuing
       if (action.type === 'navigation') {
@@ -329,7 +333,7 @@ export async function replayActions(page, actions, { runner, speed = 1, bail = f
   return { completed: actions.length, failed, total: actions.length, bailedAt: null };
 }
 
-async function executeAction(page, action, runner) {
+async function executeAction(page, action, runner, override) {
   switch (action.type) {
     case 'click':
       await executeClick(page, action, runner);
@@ -343,12 +347,27 @@ async function executeAction(page, action, runner) {
     case 'mousemove':
       await executeMousemove(page, action, runner);
       break;
-    case 'input':
-      await executeInput(page, action, runner);
+    case 'input': {
+      // Apply mock value override if available
+      const effectiveAction = override?.value != null
+        ? { ...action, value: override.value }
+        : action;
+      if (override?.value != null) {
+        console.log(`[sessionsnap]   🎲 Mock: ${action.selector} → "${override.value}"`);
+      }
+      await executeInput(page, effectiveAction, runner);
       break;
-    case 'select':
-      await executeSelect(page, action, runner);
+    }
+    case 'select': {
+      const effectiveAction = override?.value != null
+        ? { ...action, value: override.value }
+        : action;
+      if (override?.value != null) {
+        console.log(`[sessionsnap]   🎲 Mock: ${action.selector} → "${override.value}"`);
+      }
+      await executeSelect(page, effectiveAction, runner);
       break;
+    }
     case 'checkbox':
       await executeCheckbox(page, action, runner);
       break;
@@ -362,7 +381,11 @@ async function executeAction(page, action, runner) {
       await executeScroll(page, action, runner);
       break;
     case 'file':
-      console.log(`[sessionsnap]   Skipping file input: ${action.selector} (${action.fileCount} file(s): ${(action.fileNames || []).join(', ')}) — file selection cannot be replayed`);
+      if (override?.filePaths && override.filePaths.length > 0) {
+        await executeFileUpload(page, action, override.filePaths, runner);
+      } else {
+        console.log(`[sessionsnap]   Skipping file input: ${action.selector} (${action.fileCount} file(s): ${(action.fileNames || []).join(', ')}) — no file path provided`);
+      }
       break;
     case 'navigation':
       await executeNavigation(page, action, runner);
@@ -825,6 +848,44 @@ async function executeNavigation(page, action, runner) {
   }
 }
 
+async function executeFileUpload(page, action, filePaths, runner) {
+  const { resolve: resolvePath } = await import('node:path');
+  const { access: fsAccess } = await import('node:fs/promises');
+
+  // Resolve and validate file paths
+  const resolvedPaths = [];
+  for (const fp of filePaths) {
+    const abs = resolvePath(fp);
+    try {
+      await fsAccess(abs);
+      resolvedPaths.push(abs);
+    } catch {
+      console.log(`[sessionsnap]   ⚠ File not found: ${abs} — skipping`);
+    }
+  }
+
+  if (resolvedPaths.length === 0) {
+    console.log(`[sessionsnap]   Skipping file upload: ${action.selector} — no valid files`);
+    return;
+  }
+
+  console.log(`[sessionsnap]   📎 Uploading ${resolvedPaths.length} file(s) to ${action.selector}`);
+
+  if (runner === 'puppeteer') {
+    await page.waitForSelector(action.selector, { timeout: 3000 });
+    const fileInput = await page.$(action.selector);
+    if (!fileInput) {
+      throw new Error(`File input not found: ${action.selector}`);
+    }
+    await fileInput.uploadFile(...resolvedPaths);
+  } else {
+    // Playwright
+    const locator = page.locator(action.selector).first();
+    await locator.waitFor({ timeout: 3000, state: 'attached' });
+    await locator.setInputFiles(resolvedPaths);
+  }
+}
+
 function describeAction(action) {
   switch (action.type) {
     case 'click':
@@ -849,7 +910,7 @@ function describeAction(action) {
       if (action.target === 'element') return `${action.selector} → (${action.scrollLeft}, ${action.scrollTop})`;
       return `window → (${action.scrollX}, ${action.scrollY})`;
     case 'file':
-      return `${action.selector} — skipped`;
+      return `${action.selector} (${action.fileCount || 0} file(s))`;
     case 'navigation':
       return `${action.from} → ${action.to}`;
     default:

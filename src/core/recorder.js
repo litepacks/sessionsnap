@@ -185,6 +185,8 @@ const RECORDING_CONTROLS_SCRIPT = `
       e.preventDefault();
       showRecordingUI();
       window.__sessionsnap_recording_started = true;
+      // Capture viewport dimensions NOW (at recording start)
+      __ss_captureInitialSize();
       if (typeof window.__sessionsnap_start_recording === 'function') {
         window.__sessionsnap_start_recording();
       }
@@ -232,6 +234,8 @@ const RECORDING_CONTROLS_SCRIPT = `
       e.preventDefault();
       modalBg.style.display = 'none';
       window.__sessionsnap_recording_started = true;
+      // Re-capture viewport dimensions on resume
+      __ss_captureInitialSize();
       showRecordingUI();
     });
 
@@ -242,15 +246,33 @@ const RECORDING_CONTROLS_SCRIPT = `
     });
 
     // --- Viewport resize guard ---
-    var __ss_initial_innerW = window.innerWidth;
-    var __ss_initial_innerH = window.innerHeight;
-    var __ss_initial_outerW = window.outerWidth;
-    var __ss_initial_outerH = window.outerHeight;
+    // Initial dimensions are captured when recording STARTS, not at page load.
+    // This prevents false positives when the user resizes before clicking Start.
+    var __ss_initial_innerW = 0;
+    var __ss_initial_innerH = 0;
+    var __ss_initial_outerW = 0;
+    var __ss_initial_outerH = 0;
     var __ss_resize_warned = false;
+    var __ss_resize_initialized = false;
+
+    function __ss_captureInitialSize() {
+      __ss_initial_innerW = window.innerWidth;
+      __ss_initial_innerH = window.innerHeight;
+      __ss_initial_outerW = window.outerWidth;
+      __ss_initial_outerH = window.outerHeight;
+      __ss_resize_initialized = true;
+      __ss_resize_warned = false;
+    }
 
     function __ss_checkResize() {
       if (__ss_resize_warned) return;
       if (!window.__sessionsnap_recording_started) return;
+
+      // Capture initial size on first check after recording starts
+      if (!__ss_resize_initialized) {
+        __ss_captureInitialSize();
+        return;
+      }
 
       var innerW = window.innerWidth;
       var innerH = window.innerHeight;
@@ -287,6 +309,8 @@ const RECORDING_CONTROLS_SCRIPT = `
     // Auto-start if flag was set before controls injection
     if (window.__sessionsnap_recording_started) {
       showRecordingUI();
+      // Capture viewport dimensions for auto-started recordings
+      __ss_captureInitialSize();
     }
 
     document.body.appendChild(modalBg);
@@ -642,6 +666,49 @@ const INJECTED_SCRIPT = `
     flushMouseMoveQueue();
   });
 
+  // --- Helper: find closest <label> text for a form element ---
+  function getFieldLabel(el) {
+    // 1. Explicit <label for="id">
+    if (el.id) {
+      var lbl = document.querySelector('label[for="' + el.id + '"]');
+      if (lbl) return (lbl.innerText || lbl.textContent || '').trim().slice(0, 100);
+    }
+    // 2. Wrapping <label>
+    var parent = el.closest('label');
+    if (parent) return (parent.innerText || parent.textContent || '').trim().slice(0, 100);
+    // 3. aria-labelledby
+    var labelledBy = el.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      var ids = labelledBy.split(/\s+/);
+      var texts = [];
+      for (var i = 0; i < ids.length; i++) {
+        var ref = document.getElementById(ids[i]);
+        if (ref) texts.push((ref.innerText || ref.textContent || '').trim());
+      }
+      if (texts.length > 0) return texts.join(' ').slice(0, 100);
+    }
+    return '';
+  }
+
+  // --- Helper: collect common input metadata ---
+  function getInputMeta(el) {
+    var meta = {};
+    if (el.name) meta.name = el.name;
+    if (el.placeholder) meta.placeholder = el.placeholder;
+    var label = getFieldLabel(el);
+    if (label) meta.label = label;
+    var ariaLabel = el.getAttribute('aria-label');
+    if (ariaLabel) meta.ariaLabel = ariaLabel;
+    if (el.pattern) meta.pattern = el.pattern;
+    if (el.minLength > 0) meta.minLength = el.minLength;
+    if (el.maxLength > 0 && el.maxLength < 524288) meta.maxLength = el.maxLength;
+    if (el.min !== undefined && el.min !== '') meta.min = el.min;
+    if (el.max !== undefined && el.max !== '') meta.max = el.max;
+    if (el.required) meta.required = true;
+    if (el.autocomplete && el.autocomplete !== 'off' && el.autocomplete !== 'on') meta.autocomplete = el.autocomplete;
+    return meta;
+  }
+
   // --- Input (debounced 500ms per element) ---
   var inputTimers = new WeakMap();
   document.addEventListener('input', function(e) {
@@ -650,13 +717,16 @@ const INJECTED_SCRIPT = `
     if (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.tagName === 'SELECT') {
       if (inputTimers.has(el)) clearTimeout(inputTimers.get(el));
       inputTimers.set(el, setTimeout(function() {
-        send({
+        var action = {
           type: 'input',
           selector: getSelector(el),
           tag: el.tagName.toLowerCase(),
           inputType: el.type || '',
           value: el.type === 'password' ? '***' : el.value,
-        });
+        };
+        var meta = getInputMeta(el);
+        for (var k in meta) { if (meta.hasOwnProperty(k)) action[k] = meta[k]; }
+        send(action);
       }, 500));
     }
   }, true);
@@ -666,12 +736,25 @@ const INJECTED_SCRIPT = `
     if (isOverlayEvent(e)) return;
     var el = e.target;
     if (el.tagName === 'SELECT') {
-      send({
+      var optionsList = [];
+      for (var oi = 0; oi < el.options.length; oi++) {
+        var opt = el.options[oi];
+        if (opt.value || opt.text) {
+          optionsList.push({ value: opt.value, text: opt.text });
+        }
+      }
+      var selectAction = {
         type: 'select',
         selector: getSelector(el),
         value: el.value,
         text: (el.options[el.selectedIndex] || {}).text || '',
-      });
+      };
+      if (el.name) selectAction.name = el.name;
+      var selectLabel = getFieldLabel(el);
+      if (selectLabel) selectAction.label = selectLabel;
+      if (optionsList.length > 0) selectAction.options = optionsList;
+      if (el.required) selectAction.required = true;
+      send(selectAction);
     } else if (el.tagName === 'INPUT' && (el.type === 'checkbox' || el.type === 'radio')) {
       send({
         type: 'checkbox',
@@ -686,12 +769,18 @@ const INJECTED_SCRIPT = `
       if (el.files) {
         for (var i = 0; i < el.files.length; i++) names.push(el.files[i].name);
       }
-      send({
+      var fileAction = {
         type: 'file',
         selector: getSelector(el),
         fileNames: names,
         fileCount: names.length,
-      });
+      };
+      if (el.name) fileAction.name = el.name;
+      if (el.accept) fileAction.accept = el.accept;
+      if (el.multiple) fileAction.multiple = true;
+      var fileLabel = getFieldLabel(el);
+      if (fileLabel) fileAction.label = fileLabel;
+      send(fileAction);
     }
   }, true);
 

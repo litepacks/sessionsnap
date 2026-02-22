@@ -71,9 +71,12 @@ export async function record(url, { profile, recordName, fullscreen }) {
     process.exit(1);
   }
 
+  if (result?.disconnected) {
+    console.log('[sessionsnap] Browser closed. Exiting.');
+    process.exit(0);
+  }
+
   await updateAndSaveSnapshot(() => collectPlaywrightState(context), profile);
 
-  if (!result?.disconnected) {
-    console.log(`[sessionsnap] Recorded ${recorder.count} actions → ${recorder.filePath}`);
-  }
+  console.log(`[sessionsnap] Recorded ${recorder.count} actions → ${recorder.filePath}`);
 }

@@ -14,7 +14,7 @@
  *   - Optional auto-start with pre-set name
  */
 
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createRequire } from 'node:module';
 import { TOOLBAR_SCRIPT } from './toolbar.js';

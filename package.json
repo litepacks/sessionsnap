@@ -3,6 +3,14 @@
   "version": "0.1.1",
   "description": "Capture and reuse authenticated browser sessions (Puppeteer + Playwright)",
   "type": "module",
+  "homepage": "https://github.com/litepacks/sessionsnap#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/litepacks/sessionsnap.git"
+  },
+  "bugs": {
+    "url": "https://github.com/litepacks/sessionsnap/issues"
+  },
   "bin": {
     "sessionsnap": "./bin/sessionsnap.js"
   },

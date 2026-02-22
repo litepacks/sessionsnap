@@ -1,6 +1,6 @@
 # sessionsnap
 
-> Log in once, reuse forever. Record, replay, annotate, and ship — all from the browser you already know.
+> Log in once, reuse every workflow. Record, replay, annotate, and ship — all from the browser you already know.
 
 Capture authenticated browser sessions with **manual login**, record user flows, annotate pages with notes, and replay everything in CI. Supports both Puppeteer and Playwright.
 
